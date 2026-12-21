@@ -1,0 +1,27 @@
+# GlassGlow
+
+Liquid glass for Windows 11: taskbar, notifications, Start, Search and Quick Settings.
+
+[中文](README.md)
+
+![Panel](docs/images/panel.png)
+![Taskbar](docs/images/taskbar.jpg)
+![Start](docs/images/start.jpg)
+![Shell](docs/images/shell.jpg)
+
+## Features
+- Liquid-glass taskbar with hover droplet and auto-hide support
+- Glass notifications, Start, Search and Quick Settings
+- Chinese settings panel, per-surface toggles
+- Adjustable text clarity with a low-overhead fixed tint
+- No telemetry, no data collection
+
+## Requirements
+- Windows 11 x64 (23H2 / 24H2 / 25H2)
+- PowerShell 7
+
+## Status
+Early release 0.1.0. Known issues: hover droplet may stop following, auto-hide transition is not fully smooth, shell surfaces can lag while switching.
+
+## License
+Based on [liquid-glass-windows](https://github.com/Septuagint0201/liquid-glass-windows), MIT licensed. See [LICENSE](LICENSE).

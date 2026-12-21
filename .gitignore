@@ -1,0 +1,8 @@
+out/
+*.log
+*.zip
+*.tmp*
+STEP*.md
+.vs/
+*.user
+tools/toolchain.local.json
