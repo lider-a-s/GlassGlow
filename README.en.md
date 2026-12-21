@@ -25,3 +25,9 @@ Early release 0.1.0. Known issues: hover droplet may stop following, auto-hide t
 
 ## License
 Based on [liquid-glass-windows](https://github.com/Septuagint0201/liquid-glass-windows), MIT licensed. See [LICENSE](LICENSE).
+
+## Install
+Download the zip from [Releases](https://github.com/lider-a-s/GlassGlow/releases), extract, run `lg_panel.exe`. PowerShell 7 required.
+
+## Build from source
+See [docs/building.md](docs/building.md).

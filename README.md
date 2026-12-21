@@ -25,3 +25,9 @@ Windows 11 液态玻璃效果：任务栏、通知中心、开始菜单、搜索
 
 ## 许可
 基于 [liquid-glass-windows](https://github.com/Septuagint0201/liquid-glass-windows) 改造，MIT 协议，见 [LICENSE](LICENSE)。
+
+## 安装
+从 [Releases](https://github.com/lider-a-s/GlassGlow/releases) 下载 zip，解压后运行 `lg_panel.exe`。需先装 PowerShell 7。
+
+## 从源码构建
+见 [docs/building.md](docs/building.md)。
