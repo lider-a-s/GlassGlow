@@ -4,10 +4,9 @@ Liquid glass for Windows 11: taskbar, notifications, Start, Search and Quick Set
 
 [中文](README.md)
 
-![Panel](docs/images/panel.png)
-![Taskbar](docs/images/taskbar.jpg)
-![Start](docs/images/start.jpg)
-![Shell](docs/images/shell.jpg)
+![Taskbar droplet](docs/images/preview-taskbar-droplet.jpg)
+![Droplet](docs/images/preview-droplet.jpg)
+![Appearance preview](docs/images/preview-appearance.jpg)
 
 ## Features
 - Liquid-glass taskbar with hover droplet and auto-hide support
