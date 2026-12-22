@@ -393,6 +393,7 @@ static std::wstring page_xaml() {
       <TextBlock Text="@setup_intro@" TextWrapping="Wrap"/>
       <StackPanel Orientation="Horizontal"><Button x:Name="SetupDisclosure" Content="@read_disclosure@" AutomationProperties.Name="@read_disclosure@"/></StackPanel>
       <TextBlock x:Name="SetupChecks" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+      <Button x:Name="SetupPwshDownload" Content="@setup_pwsh_download@" AutomationProperties.Name="@setup_pwsh_download@" Visibility="Collapsed"/>
     </StackPanel></Border>
     <Border Style="{StaticResource LgCardBorder}"><StackPanel Spacing="8">
       <TextBlock Text="@setup_taskbar@" Style="{StaticResource LgCardTitle}"/>
@@ -506,7 +507,7 @@ struct Ui {
     wuxc::CheckBox consent_diag{nullptr}, consent_capture{nullptr}, consent_background{nullptr}, consent_shell{nullptr}, consent_flyouts{nullptr},
         consent_banners{nullptr}, consent_jumplists{nullptr}, consent_dwm{nullptr};
     wuxc::ComboBox setup_fps{nullptr}; wux::FrameworkElement setup_shield{nullptr}, remove_shield{nullptr};
-    wuxc::Button setup_disclosure{nullptr}, setup_go{nullptr}, about_disclosure{nullptr}, about_folder{nullptr}, remove_start{nullptr}, remove_yes{nullptr}, remove_no{nullptr};
+    wuxc::Button setup_disclosure{nullptr}, setup_go{nullptr}, setup_pwsh_download{nullptr}, about_disclosure{nullptr}, about_folder{nullptr}, remove_start{nullptr}, remove_yes{nullptr}, remove_no{nullptr};
     bool was_set_up{};
     std::vector<wux::FrameworkElement> pills; bool high_contrast{}; // S8: the page list's accent bars; high contrast on
 };
@@ -826,6 +827,7 @@ static void apply_setup(View const& v) {
     checks+=L"\n"+(g_pwsh.empty() ? std::wstring(lg_text::setup_pwsh_missing) : lg_text::setup_pwsh_ok+g_pwsh);
     checks+=L"\n"+(g_package.found ? lg_text::setup_package+(g_package.version.empty() ? std::wstring(lg_text::about_development) : g_package.version)+L", "+g_root : std::wstring(lg_text::setup_no_package));
     ui.setup_checks.Text(checks);
+    ui.setup_pwsh_download.Visibility(g_pwsh.empty() ? wux::Visibility::Visible : wux::Visibility::Collapsed);
     ui.setup_note.Text(v.pending>0 && !s.consent ? std::wstring(lg_text::setup_working) : v.last_failure.rfind(L"setup",0)==0 ? lg_text::last_failed+v.last_failure : std::wstring());
     setup_marks();
     // The Set up page while nothing is set up; once it is, the list loses it and the Status page shows.
@@ -1074,6 +1076,10 @@ static void wire() {
     }
     ui.setup_fps.SelectedIndex(1);
     ui.setup_disclosure.Click([](auto&&,auto&&){ send(L"disclosure"); });
+    ui.setup_pwsh_download.Click([](auto&&,auto&&){
+        log_line(L"setup: opening PowerShell 7 download page");
+        ShellExecuteW(nullptr,L"open",lg_text::setup_pwsh_download_url,nullptr,nullptr,SW_SHOWNORMAL);
+    });
     ui.setup_go.Click([](auto&&,auto&&){
         auto& ui=*g_ui; if(!ticked(ui.consent_diag) || !ticked(ui.consent_capture) || !ticked(ui.consent_background)) return;
         static wchar_t const* const rates[]{L"30",L"60",L"120",L"144",L"240"};
@@ -1213,7 +1219,7 @@ static int window_main() {
         ui.consent_shell=named<wuxc::CheckBox>(L"ConsentShell"); ui.consent_flyouts=named<wuxc::CheckBox>(L"ConsentFlyouts"); ui.consent_banners=named<wuxc::CheckBox>(L"ConsentBanners");
         ui.consent_jumplists=named<wuxc::CheckBox>(L"ConsentJumpLists"); ui.consent_dwm=named<wuxc::CheckBox>(L"ConsentDwm");
         ui.setup_fps=named<wuxc::ComboBox>(L"SetupFps"); ui.setup_shield=named<wux::FrameworkElement>(L"SetupShield"); ui.remove_shield=named<wux::FrameworkElement>(L"RemoveShield");
-        ui.setup_disclosure=named<wuxc::Button>(L"SetupDisclosure"); ui.setup_go=named<wuxc::Button>(L"SetupGo"); ui.about_disclosure=named<wuxc::Button>(L"AboutDisclosure");
+        ui.setup_disclosure=named<wuxc::Button>(L"SetupDisclosure"); ui.setup_go=named<wuxc::Button>(L"SetupGo"); ui.setup_pwsh_download=named<wuxc::Button>(L"SetupPwshDownload"); ui.about_disclosure=named<wuxc::Button>(L"AboutDisclosure");
         ui.about_folder=named<wuxc::Button>(L"AboutFolder"); ui.remove_start=named<wuxc::Button>(L"RemoveStart"); ui.remove_yes=named<wuxc::Button>(L"RemoveYes"); ui.remove_no=named<wuxc::Button>(L"RemoveNo");
         build_parts(); wire(); apply_theme();
         try {

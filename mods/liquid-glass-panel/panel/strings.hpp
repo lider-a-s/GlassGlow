@@ -134,6 +134,7 @@ inline constexpr std::pair<wchar_t const*,wchar_t const*> xaml_words[]{
     {L"consent_dwm",L"文件资源管理器窗口和经典标题栏：每次登录时由最高权限计划任务将适配器加载到 dwm.exe 中。安装时需要一次管理员权限。DWMBlurGlass 等 DWM 工具不能与它同时运行。"},
     {L"setup_fps",L"最高帧率（帧/秒）"},
     {L"setup_go",L"设置并启动"},
+    {L"setup_pwsh_download",L"下载 PowerShell 7"},
     {L"nav_about",L"关于"},{L"about_title",L"关于"},
     {L"about_license_title",L"开源许可"},
     {L"about_license",L"基于 liquid-glass-windows 项目，遵循 MIT License（麻省理工学院许可证）。"},
@@ -210,6 +211,8 @@ inline constexpr wchar_t setup_windows_ok[]=L"，受支持。";
 inline constexpr wchar_t setup_windows_bad[]=L"：玻璃效果仅在版本 22631、26100、26200 和 26300（23H2 到 26H2）上运行。";
 inline constexpr wchar_t setup_pwsh_ok[]=L"PowerShell 7：";
 inline constexpr wchar_t setup_pwsh_missing[]=L"未找到 PowerShell 7 (pwsh)：请先安装。";
+inline constexpr wchar_t setup_pwsh_download[]=L"下载 PowerShell 7";
+inline constexpr wchar_t setup_pwsh_download_url[]=L"https://learn.microsoft.com/zh-cn/powershell/scripting/install/installing-powershell-on-windows";
 inline constexpr wchar_t setup_package[]=L"此版本：";
 inline constexpr wchar_t setup_no_package[]=L"此处没有发布文件夹：请从解压的发布包设置（其 manifest.json 列出构建），或按 INSTALL.md 使用 startup.ps1。";
 inline constexpr wchar_t setup_working[]=L"正在设置：解除文件夹阻止、让外壳玻璃可读、安装、然后启动。这需要一两分钟。";
