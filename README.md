@@ -23,6 +23,8 @@ Windows 11 液态玻璃效果：任务栏、通知中心、开始菜单、搜索
 ## 状态
 初步版本 0.1.0。已知问题：悬停水滴偶尔不跟随、自动隐藏过渡不够流畅、外壳切换时渲染有延迟。
 
+已知限制：Windows 26H2 上任务栏玻璃效果可能需要以管理员身份运行，否则将回退为原生效果。
+
 ## 许可
 基于 [liquid-glass-windows](https://github.com/Septuagint0201/liquid-glass-windows) 改造，MIT 协议，见 [LICENSE](LICENSE)。
 
