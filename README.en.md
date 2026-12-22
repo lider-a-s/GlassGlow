@@ -23,6 +23,8 @@ Liquid glass for Windows 11: taskbar, notifications, Start, Search and Quick Set
 ## Status
 Early release 0.1.0. Known issues: hover droplet may stop following, auto-hide transition is not fully smooth, shell surfaces can lag while switching.
 
+Known limitation: On Windows 26H2, taskbar glass may need to run as administrator; otherwise it falls back to the native appearance.
+
 ## License
 Based on [liquid-glass-windows](https://github.com/Septuagint0201/liquid-glass-windows), MIT licensed. See [LICENSE](LICENSE).
 
