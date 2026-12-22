@@ -4,12 +4,9 @@ Windows 11 液态玻璃效果：任务栏、通知中心、开始菜单、搜索
 
 [English](README.en.md)
 
-![面板预览](docs/images/panel.png)
-![任务栏预览](docs/images/taskbar.jpg)
-![开始菜单预览](docs/images/start.jpg)
-![通知与快捷设置预览](docs/images/shell.jpg)
-
-> 预览图为早期版本界面示意。v0.1.2 起外观调整支持实时预览，卸载入口已移至“关于”页面，实际界面以当前版本为准。
+![任务栏水滴跟随](docs/images/preview-taskbar-droplet.jpg)
+![水滴跟随](docs/images/preview-droplet.jpg)
+![外观实时预览](docs/images/preview-appearance.jpg)
 
 ## 功能
 - 任务栏液态玻璃与悬停水滴，支持任务栏自动隐藏；悬停水滴跟随与淡出已精修，静止时玻璃不消失
