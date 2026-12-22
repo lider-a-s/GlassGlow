@@ -1,4 +1,4 @@
-# 玻光 GlassGlow
+<img width="952" height="920" alt="屏幕截图 2026-12-22 214715" src="https://github.com/user-attachments/assets/f9edf9d5-5220-410e-801c-e72f76b12bc4" /># 玻光 GlassGlow
 
 Windows 11 任务栏，通知等液态玻璃效果
 
@@ -7,6 +7,8 @@ Windows 11 任务栏，通知等液态玻璃效果
 ![任务栏水滴跟随](docs/images/preview-taskbar-droplet.jpg)
 ![水滴跟随](docs/images/preview-droplet.jpg)
 ![外观实时预览](docs/images/preview-appearance.jpg)
+![外观实时预览]<img width="952" height="920" alt="屏幕截图 2026-12-22 214715" src="https://github.com/user-attachments/assets/b0835cb3-a5aa-4a27-b536-d00af231291e" />
+
 
 ## 功能
 - 任务栏液态玻璃与悬停水滴，支持任务栏自动隐藏
