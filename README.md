@@ -25,7 +25,7 @@ Windows 11 液态玻璃效果：任务栏、通知中心、开始菜单、搜索
 - PowerShell 7
 
 ## 状态
-预发行版本 0.1.2。
+正式版本 0.1.2。
 
 已知问题：Windows 11 26H2 上需要管理员权限，否则任务栏玻璃效果可能回退为原生效果。
 
@@ -33,7 +33,7 @@ Windows 11 液态玻璃效果：任务栏、通知中心、开始菜单、搜索
 基于 [liquid-glass-windows](https://github.com/Septuagint0201/liquid-glass-windows) 改造，MIT 协议，见 [LICENSE](LICENSE)。
 
 ## 安装
-从 [Releases](https://github.com/lider-a-s/GlassGlow/releases) 下载 zip，解压后运行 `lg_panel.exe`。需先装 PowerShell 7。
+从 [Releases](https://github.com/lider-a-s/GlassGlow/releases) 下载 `GlassGlow-v0.1.2.zip`，解压后运行 `GlassGlow.exe`。需先装 PowerShell 7。
 
 ## 从源码构建
 见 [docs/building.md](docs/building.md)。
