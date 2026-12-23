@@ -1,4 +1,4 @@
-# The tray panel (0.2.1-preview.1, docs/tray-panel-plan-2026-12-10.md): builds lg_panel.exe into out/verify/panel/<stamp>
+# The tray panel (0.2.1-preview.1, docs/tray-panel-plan-2026-12-10.md): builds GlassGlow.exe into out/verify/panel/<stamp>
 # with build.json. The manifest (maxversiontested 1903, per-monitor DPI v2, common controls 6) is embedded through a .res
 # file written here, which lld links as it is (no resource compiler ships with the toolchain; S2). The panel reads the
 # taskbar runtime's control channel, so it is built from the same source as the runtime it ships with.
@@ -57,12 +57,12 @@ $res=Join-Path ([IO.Path]::GetTempPath()) ('lg-panel-'+[guid]::NewGuid().ToStrin
 Write-PanelRes (Join-Path $PSScriptRoot 'panel/app.manifest') (Join-Path $PSScriptRoot 'panel/glassglow-icon.ico') $res
 try {
     $common=@('--target=x86_64-w64-windows-gnu','-std=c++23','-O2','-Wall','-Wextra','-Werror','-Wno-error=nonportable-include-path','-static','-DNOMINMAX','-DUNICODE','-D_UNICODE','-D_WIN32_WINNT=0x0A00','-DWINVER=0x0A00')+(Get-LiquidGlassPathMapFlags -Root $root -Compiler $Compiler)+(Get-LiquidGlassReproducibleLinkFlags)
-    # The DWM adapter's folder for its pin table (2026-12-13): the panel says when Windows' DWM files have no pin.
-    $includes=@(('-I'+(Join-Path $root 'include')),('-I'+(Join-Path $root 'mods/liquid-glass-taskbar/include')),('-I'+(Join-Path $root 'mods/liquid-glass-taskbar/runtime')),('-I'+(Join-Path $root 'mods/liquid-glass-dwm/adapter')))
-    & $Compiler @common @pinDefine @includes -municode -mwindows (Join-Path $PSScriptRoot 'panel/panel.cpp') $res -o (Join-Path $output 'lg_panel.exe') -lwindowsapp -lole32 -loleaut32 -luuid -luser32 -lgdi32 -lshell32 -ladvapi32 -ldwmapi -lpsapi -lbcrypt -lversion -lkernel32
+    # The panel's includes: this release has no window-glass part (2026-12-23), so no pin table from it.
+    $includes=@(('-I'+(Join-Path $root 'include')),('-I'+(Join-Path $root 'mods/liquid-glass-taskbar/include')),('-I'+(Join-Path $root 'mods/liquid-glass-taskbar/runtime')))
+    & $Compiler @common @pinDefine @includes -municode -mwindows (Join-Path $PSScriptRoot 'panel/panel.cpp') $res -o (Join-Path $output 'GlassGlow.exe') -lwindowsapp -lole32 -loleaut32 -luuid -luser32 -lgdi32 -lshell32 -ladvapi32 -ldwmapi -lpsapi -lbcrypt -lversion -lkernel32 -lwinhttp -lcomctl32
     if($LASTEXITCODE -ne 0){ throw 'Panel build failed' }
 } finally { Remove-Item -LiteralPath $res -ErrorAction SilentlyContinue }
-[ordered]@{component='panel';panel_sha256=(Get-FileHash (Join-Path $output 'lg_panel.exe')).Hash} | ConvertTo-Json | Set-Content (Join-Path $output 'build.json')
+[ordered]@{component='panel';panel_sha256=(Get-FileHash (Join-Path $output 'GlassGlow.exe')).Hash} | ConvertTo-Json | Set-Content (Join-Path $output 'build.json')
 Write-Output "BUILD PASS: $output"
 
 

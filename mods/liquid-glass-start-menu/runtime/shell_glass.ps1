@@ -1,7 +1,8 @@
 # Shell glass supervisor (M3 S6, M4 S7): keeps one shell_glass_host.exe per target running while the
 # taskbar's always-on keeper runs (mods/liquid-glass-taskbar/runtime/always_on.ps1): Start and
-# Search, with -AllowShellFlyouts also Notification Center and Quick Settings, and separately
-# with -AllowShellBanners for notification banners and -AllowJumpLists for taskbar jump lists.
+# the two flyouts with -AllowShellFlyouts (Notification Center and Quick Settings). Search,
+# notification banners (-AllowShellBanners) and taskbar jump lists (-AllowJumpLists) are optional
+# and default off; the panel enables them through shell-targets.txt in this state directory.
 # Each has its own host, so a fault in one leaves the others. A host that ends early is started
 # again after a growing delay, as the keeper does for its sessions. When the delays are used up
 # that one stays native. The supervisor ends and asks every host to give everything back when it
@@ -16,7 +17,7 @@
 param(
     [ValidateSet('start','run','status','stop')][string]$Action='status',
     [string]$Directory,
-    [string]$StateDirectory=(Join-Path $env:LOCALAPPDATA 'LiquidGlass/always-on'),
+    [string]$StateDirectory=(Join-Path $env:LOCALAPPDATA 'GlassGlow/always-on'),
     [ValidateCount(1,12)][ValidateRange(1,3600)][int[]]$RetryDelaySeconds=@(5,15,60,300,900),
     [ValidateRange(5,86400)][int]$HealthySeconds=600,
     # Test only: the hosts treat one pinned module hash as changed (refusal path).
@@ -28,13 +29,29 @@ param(
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot '../../liquid-glass-taskbar/runtime/state_migration.ps1')
 $StateDirectory=[IO.Path]::GetFullPath($StateDirectory)
 $own=Join-Path $StateDirectory 'shell-glass'
 $statePath=Join-Path $own 'state.json'; $stopPath=Join-Path $own 'stop.request'; $logPath=Join-Path $own 'log.txt'
-$targets=@('start','search')
+# Optional extra shell targets. Missing file means the lean default: Start plus the two flyouts
+# (Notification Center and Quick Settings) when consented. Search, banners and jump lists stay off
+# until the panel writes them into shell-targets.txt.
+$targetSelection=Join-Path $StateDirectory 'shell-targets.txt'
+$extraSearch=$false; $extraBanners=$false; $extraJumplists=$false
+if(Test-Path -LiteralPath $targetSelection){
+    foreach($line in Get-Content -LiteralPath $targetSelection){
+        switch($line.Trim()){
+            'search=1' {$extraSearch=$true}
+            'banners=1' {$extraBanners=$true}
+            'jumplists=1' {$extraJumplists=$true}
+        }
+    }
+}
+$targets=@('start')
 if($AllowShellFlyouts){$targets+=@('notifications','quicksettings')}
-if($AllowShellBanners){$targets+='banners'}
-if($AllowJumpLists){$targets+='jumplists'}
+if($extraSearch){$targets+='search'}
+if($AllowShellBanners -and $extraBanners){$targets+='banners'}
+if($AllowJumpLists -and $extraJumplists){$targets+='jumplists'}
 
 function Read-LgJson([string]$path) { if(!(Test-Path -LiteralPath $path)){return $null}; try{Get-Content -Raw -LiteralPath $path | ConvertFrom-Json}catch{$null} }
 function Get-LgLiveProcess($id,$start) {
@@ -120,8 +137,10 @@ function Write-LgShell([string]$text) {
         catch [IO.IOException],[UnauthorizedAccessException] { if($try -ge 20){ Remove-Item -LiteralPath $temporary -ErrorAction SilentlyContinue; throw }; Start-Sleep -Milliseconds 50 }
     }
     if($text){
-        if((Test-Path -LiteralPath $logPath) -and (Get-Item -LiteralPath $logPath).Length -gt 262144){[IO.File]::Move($logPath,(Join-Path $own 'log.old.txt'),$true)}
-        [IO.File]::AppendAllText($logPath,"$($record.updated) $text$([Environment]::NewLine)",[Text.UTF8Encoding]::new($false))
+        try {
+            if((Test-Path -LiteralPath $logPath) -and (Get-Item -LiteralPath $logPath).Length -gt 262144){[IO.File]::Move($logPath,(Join-Path $own 'log.old.txt'),$true)}
+            [IO.File]::AppendAllText($logPath,"$($record.updated) $text$([Environment]::NewLine)",[Text.UTF8Encoding]::new($false))
+        } catch {} # a log that cannot be written never fails a start or stop (2026-12-23)
     }
 }
 function Start-LgHost([string]$t) {

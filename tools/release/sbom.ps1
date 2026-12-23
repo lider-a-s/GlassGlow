@@ -19,7 +19,7 @@ $zipName = Split-Path -Leaf $Zip
 $own = 'SPDXRef-Package-liquid-glass'
 $llvm = 'SPDXRef-Package-llvm-runtimes'; $mingw = 'SPDXRef-Package-mingw-w64-runtime'; $winrt = 'SPDXRef-Package-cppwinrt'
 # The binaries built with C++/WinRT's headers. Checked below against the binaries themselves (its WINRT_ error strings).
-$withWinrt = @('taskbar_runtime.dll', 'shell_glass_tap.dll', 'shell_glass_host.exe', 'lg_panel.exe')
+$withWinrt = @('taskbar_runtime.dll', 'shell_glass_tap.dll', 'shell_glass_host.exe', 'GlassGlow.exe')
 $binaryLicence = 'MIT AND Apache-2.0 WITH LLVM-exception AND LicenseRef-MinGW-w64-runtime'
 
 $files = @(); $relationships = @([ordered]@{ spdxElementId = 'SPDXRef-DOCUMENT'; relationshipType = 'DESCRIBES'; relatedSpdxElement = $own })

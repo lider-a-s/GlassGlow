@@ -358,6 +358,7 @@ public:
     void reset_epoch() { minimum_=clock_ticks(); last_arrival_=GetTickCount64(); }
     ULONGLONG last_arrival() const { return last_arrival_; } // GetTickCount64 of the last accepted frame (or epoch)
     unsigned idle_logs_{};
+    unsigned still_logs_{}; // "keeping the last frame" said once per still period, bounded per session
     // Whether the monitor's source is being scanned out: its scan line, read three times a few
     // milliseconds apart through the display driver interface, moves. False when it cannot be read.
     static bool scanning(HMONITOR monitor) {
@@ -494,11 +495,21 @@ public:
             if (idle_logs_<20) { ++idle_logs_; OutputDebugStringW(L"LiquidGlass capture waits: the monitor is not being scanned out\n"); }
             last_arrival_=tick;
         }
-        if (tick-last_arrival_>1500) {
-            wchar_t text[96]{};
-            swprintf_s(text,L"capture freshness timeout: no frame %u ms, previous poll %u ms ago",
-                unsigned(std::min<ULONGLONG>(tick-last_arrival_,999999)),unsigned(std::min<ULONGLONG>(poll_gap,999999)));
-            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TIMEOUT),text);
+        // Capture freshness (2026-12-22): 5 s, and a still desktop is not a fault. A frame pool sends nothing while
+        // nothing on the monitor changes, which used to end the session after 1.5 s and drop the glass on an idle
+        // desktop. A surface that already holds a frame keeps it and says so once; only a surface that never
+        // received one still ends the session (there is then nothing to keep, and a broken start must show).
+        constexpr ULONGLONG freshness_timeout_ms=5000;
+        if (tick-last_arrival_>freshness_timeout_ms) {
+            if (last_) {
+                if (still_logs_<20) { ++still_logs_; OutputDebugStringW(L"LiquidGlass capture still: keeping the last frame\n"); }
+                last_arrival_=tick;
+            } else {
+                wchar_t text[96]{};
+                swprintf_s(text,L"capture freshness timeout: no frame %u ms, previous poll %u ms ago",
+                    unsigned(std::min<ULONGLONG>(tick-last_arrival_,999999)),unsigned(std::min<ULONGLONG>(poll_gap,999999)));
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TIMEOUT),text);
+            }
         }
         if (!capture_.pool) return false;
         // Default: first valid frame. Experimental latest-frame build may inspect

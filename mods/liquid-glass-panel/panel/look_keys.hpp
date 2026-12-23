@@ -21,7 +21,7 @@ inline constexpr wchar_t const* group_keys[]{L"material",L"edge",L"shape",L"ligh
 // read it without changing the taskbar runtime's shared channel layout.
 inline std::string shell_clarity_path() {
     char const* base=std::getenv("LOCALAPPDATA"); if(!base || !*base) return {};
-    return std::string(base)+"\\LiquidGlass\\shell-clarity.txt";
+    return std::string(base)+"\\GlassGlow\\shell-clarity.txt";
 }
 inline float read_text_clarity() {
     const auto path=shell_clarity_path(); if(path.empty()) return 0.0F;

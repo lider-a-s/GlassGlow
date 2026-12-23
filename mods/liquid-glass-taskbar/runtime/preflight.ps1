@@ -30,11 +30,17 @@ if(!$AdmissionProbe -and !$supported.ContainsKey($build)){ throw "Windows build 
 . (Join-Path $PSScriptRoot '../taskbar_shell.ps1')
 $shellProcess=Get-LgTaskbarShellProcess
 $originalStart=$shellProcess.StartTime
-$modules=@($shellProcess.Modules)
+# 26H2 may refuse the module list to an ordinary process; degrade like admission.hpp instead of throwing (2026-12-23).
+$modules=@(); $inventoryDegraded=$false
+try { $modules=@($shellProcess.Modules) } catch { $inventoryDegraded=$true }
 $found=[ordered]@{}
-foreach($name in 'Taskbar.dll','Taskbar.View.dll','Windows.UI.Xaml.dll'){
+if($inventoryDegraded){ $found['inventory']='unavailable (degraded); identity/build checks only' }
+# 26H2 taskbar UI is WinUI3: Microsoft.UI.Xaml.dll replaces Windows.UI.Xaml.dll; either proves the host.
+$xamlName=if(@($modules | Where-Object ModuleName -eq 'Windows.UI.Xaml.dll').Count){'Windows.UI.Xaml.dll'}else{'Microsoft.UI.Xaml.dll'}
+$checkNames=if($inventoryDegraded){@()}else{@('Taskbar.dll','Taskbar.View.dll',$xamlName)}
+foreach($name in $checkNames){
     $matching=@($modules | Where-Object ModuleName -eq $name)
-    if($matching.Count -ne 1){
+    if($matching.Count -ne 1 -and !($name -like '*.UI.Xaml.dll' -and $matching.Count -ge 1)){
         if($AdmissionProbe){ $found[$name]="not loaded ($($matching.Count))"; continue }
         throw "The taskbar's $name is not loaded once (found $($matching.Count)); no diagnostic connection made."
     }

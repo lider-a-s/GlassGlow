@@ -44,10 +44,11 @@ param(
     [Parameter(Position=1,ValueFromRemainingArguments)][string[]]$Arguments=@(),
     # The build to use; by default the keeper's, else the one start at sign-in was installed for.
     [string]$RuntimeDirectory,
-    [string]$StateDirectory=(Join-Path $env:LOCALAPPDATA 'LiquidGlass/always-on')
+    [string]$StateDirectory=(Join-Path $env:LOCALAPPDATA 'GlassGlow/always-on')
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'state_migration.ps1')
 function Read-LgJson([string]$path) { if(Test-Path -LiteralPath $path){ try { Get-Content -Raw -LiteralPath $path | ConvertFrom-Json } catch { $null } } }
 # Readers get either the old contents or the complete new file.
 function Write-LgDwmFile([string]$path,[string[]]$lines,[Text.Encoding]$encoding) {
@@ -87,9 +88,9 @@ if($Action -eq 'dwm' -and $Arguments.Count -and !($Arguments | Where-Object { $_
 }
 switch($Action){
     'dwm' {
-        # M6 S6 (2026-12-02): the DWM fake glass's family. Its files are the user's (%LOCALAPPDATA%\LiquidGlass); what
+        # M6 S6 (2026-12-02): the DWM fake glass's family. Its files are the user's (%LOCALAPPDATA%\GlassGlow); what
         # changes the adapter in DWM now goes through the installed launcher, elevated (a UAC prompt).
-        $lgDir=Join-Path $env:LOCALAPPDATA 'LiquidGlass'; [IO.Directory]::CreateDirectory($lgDir) | Out-Null
+        $lgDir=Join-Path $env:LOCALAPPDATA 'GlassGlow'; [IO.Directory]::CreateDirectory($lgDir) | Out-Null
         $lookFile=Join-Path $lgDir 'dwm-look.txt'; $rulesFile=Join-Path $lgDir 'dwm-rules.txt'
         $dwmTask=try { Get-ScheduledTask -TaskName 'Liquid Glass DWM' -ErrorAction Stop } catch { $null }
         $installed= if($dwmTask -and $dwmTask.Actions[0].Arguments -match '-File "([^"]+)"'){ Split-Path -Parent $Matches[1] } else { $null }
@@ -102,7 +103,9 @@ switch($Action){
         }
         $a=@($Arguments)
         if(!$a.Count){
-            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $(if($installed){$installed}else{Join-Path $PSScriptRoot '../../liquid-glass-dwm/adapter'}) 'dwm_startup.ps1') -Action status
+            $dwmScript=Join-Path $(if($installed){$installed}else{Join-Path $PSScriptRoot '../../liquid-glass-dwm/adapter'}) 'dwm_startup.ps1'
+            if(Test-Path -LiteralPath $dwmScript){ & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $dwmScript -Action status }
+            else { 'window glass: not installed (this release has no window-glass part)' }
             $ruleLines=@(if(Test-Path -LiteralPath $rulesFile){ Get-Content -LiteralPath $rulesFile | Where-Object { $_ -match '^\s*(except|take)\s' } })
             if($ruleLines.Count){ 'rules:'; $ruleLines | ForEach-Object { "  $_" } }
             'elevated details (pins, DWM restarts on record): lg_dwm_launcher status, from an elevated PowerShell'
@@ -139,7 +142,7 @@ switch($Action){
     }
     'show' {
         if($session){ Invoke-LgHost @('--command',$session,'style-show'); Invoke-LgHost @('--command',$session,'backdrop') }
-        else { 'no live session; saved style:'; Get-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'LiquidGlass/style.txt') -ErrorAction SilentlyContinue }
+        else { 'no live session; saved style:'; Get-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'GlassGlow/style.txt') -ErrorAction SilentlyContinue }
     }
     'set' {
         if(!$session){ throw 'No live session: style keys are set on a running session' }
@@ -158,11 +161,11 @@ switch($Action){
         else { Invoke-LgHost (@('--style-profile')+$Arguments) }
     }
     'surfaces' {
-        # dwm=on|off (M6): the DWM fake glass's switch, kept in %LOCALAPPDATA%\LiquidGlass\dwm.txt and read by
+        # dwm=on|off (M6): the DWM fake glass's switch, kept in %LOCALAPPDATA%\GlassGlow\dwm.txt and read by
         # its sign-in task (dwm_startup.ps1). off also takes the adapter out of DWM now (a UAC prompt); on
         # runs the task now (an adapter already in is left as it is).
-        $dwmFile=Join-Path $env:LOCALAPPDATA 'LiquidGlass/dwm.txt'; $rest=@(); $dwmWant=$null
-        $titleFile=Join-Path $env:LOCALAPPDATA 'LiquidGlass/dwm-title-bars.txt'; $titleWant=$null
+        $dwmFile=Join-Path $env:LOCALAPPDATA 'GlassGlow/dwm.txt'; $rest=@(); $dwmWant=$null
+        $titleFile=Join-Path $env:LOCALAPPDATA 'GlassGlow/dwm-title-bars.txt'; $titleWant=$null
         foreach($a in $Arguments){ if($a -match '^dwm=(on|off)$'){ $dwmWant=$Matches[1] } elseif($a -match '^title_bars=(on|off)$'){ $titleWant=$Matches[1] } else { $rest+=$a } }
         $dwmTask=try { Get-ScheduledTask -TaskName 'Liquid Glass DWM' -ErrorAction Stop } catch { $null }
         # title_bars=on|off (M6, 2026-12-02): the backdrop helper's title bars, kept in dwm-title-bars.txt and read by

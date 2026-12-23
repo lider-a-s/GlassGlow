@@ -391,6 +391,49 @@ class TaskbarSurface final:public lg_session::Surface {
 #if defined(LG_RUNTIME_OWNED_TEST) && defined(LG_RUNTIME_PROFILE) && !defined(LG_RUNTIME_CREDIT_NATIVE)
     PacingReplay replay_;
 #endif
+    // Presents driven by the pointer (2026-12-22). The native hover highlight is hidden on the glass,
+    // so hovering an icon changes nothing on the desktop: the capture sends no frame, the pacer grants
+    // nothing, and the drop would stay where the last granted frame left it. While the pointer is over
+    // the bar (and for a grace after it leaves, so a fading drop finishes) this lets the surface present
+    // the held backdrop again at the cap, without a new frame.
+    // Time base: milliseconds (GetTickCount64). The pacing clock is QPC ticks of 100 ns, so it must
+    // not be compared against a 700 ms grace directly (2026-12-22: that made the grace ~70 us and
+    // froze a fading drop whenever the desktop stopped sending frames, e.g. under a maximised window).
+    ULONGLONG pointer_in_bar_at_{},own_present_at_{},fade_until_{}; bool own_present_logged_{},no_slot_logged_{};
+    unsigned cut_notes_{};
+    bool pointer_in_bar() const {
+        if(child_rect_.right<=child_rect_.left || child_rect_.bottom<=child_rect_.top) return false;
+        POINT p{}; GetCursorPos(&p);
+        return p.x>=child_rect_.left && p.x<child_rect_.right && p.y>=child_rect_.top && p.y<child_rect_.bottom;
+    }
+    // The drop cannot be seen in a screen capture (the taskbar is excluded from capture while the glass
+    // runs live), so its target is written to %TEMP%\LiquidGlass-flyout.txt, bounded per session.
+    int note_target_{-2}; unsigned hover_notes_{};
+    static void hover_note(std::wstring const& line) {
+        OutputDebugStringW(line.c_str());
+        wchar_t temp[MAX_PATH]{}; GetTempPathW(MAX_PATH,temp);
+        FILE* file{}; if(_wfopen_s(&file,(std::wstring(temp)+L"LiquidGlass-flyout.txt").c_str(),L"a, ccs=UTF-8") || !file) return;
+        SYSTEMTIME t{}; GetLocalTime(&t); wchar_t time[24]{}; swprintf_s(time,L"%02u:%02u:%02u.%03u ",t.wHour,t.wMinute,t.wSecond,t.wMilliseconds);
+        if(fseek(file,0,SEEK_END)==0 && ftell(file)<(1L<<20)) { fputws(time,file); fputws(line.c_str(),file); }
+        fclose(file);
+    }
+    // Dialogs and notes are written to %TEMP%\LiquidGlass-flyout.txt; see hover_note above.
+    bool own_present(ULONGLONG time,unsigned fps) {
+        (void)time;  // The grace and the cap are millisecond quantities; see the note above.
+        if(!source_ || !source_->texture()) return false;
+        const ULONGLONG now=GetTickCount64();
+        const bool inside=pointer_in_bar();
+        if(inside) pointer_in_bar_at_=now;
+        const bool grace=inside || (pointer_in_bar_at_ && now-pointer_in_bar_at_<=700);
+        // A drop that is still fading out keeps its own redraws for a moment longer, so a portal
+        // whose last frame is held can finish the fade instead of freezing mid-way.
+        if(!grace && now>=fade_until_) return false;
+        const ULONGLONG interval=1000/(fps>=30 ? fps : 60);
+        if(own_present_at_ && now-own_present_at_<interval) return false;
+        own_present_at_=now;
+        if(!own_present_logged_) { own_present_logged_=true; OutputDebugStringW(L"LiquidGlass pointer presents: the drop follows the pointer without a captured frame\n"); }
+        return true;
+    }
 #ifdef LG_RUNTIME_OWNED_TEST
     unsigned trace_rate_{},trace_ticks_{},trace_fresh_{},trace_due_{},trace_busy_{};
     long long trace_start_{};
@@ -856,7 +899,7 @@ public:
 #elif defined(LG_RUNTIME_CREDIT_NATIVE)
         timing.credit.add({pacing_time,source_->timestamp(),source_->accepted,config.frames_per_second,fresh,granted});
 #endif
-        if(!granted) return;
+        if(!granted && !own_present(time,config.frames_per_second)) return;
         backdrop_part.end(); if constexpr(lg_census::on) ++lg_census::tb_granted;
 #ifdef LG_RUNTIME_LOOP_PROBE
         if(lg_census::hold_draws) return;
@@ -1079,6 +1122,8 @@ public:
 #endif
 #ifndef LG_RUNTIME_CLASSIC_GLASS
     // Islands, highlight pills, pointer hotspot and the per-frame clips (UI thread).
+    // No persistent marker on the active window (2026-12-22): only the hover drop is drawn. The
+    // per-button names the marker used to match are still read by the layout, for diagnostics.
     void update_islands() {
         const float k=float(dpi_)/96, pad=float(padding_)/k;
         const float bar_h=float(height_)/k;
@@ -1097,11 +1142,15 @@ public:
         int target=-1;
         if(y>=0 && y<bar_h) {
             // Nearest slot within 6 DIP, so the small gaps between buttons never drop the hover.
-            float best=6;
+            float best=6; size_t usable=0;
             for(size_t i=0;i<s.targets.size();++i) {
+                if(s.targets[i].right-s.targets[i].left<=1) continue; // A slot that could not be read is no hover target.
+                ++usable;
                 const float d=std::max({s.targets[i].left-x,x-s.targets[i].right,0.0F});
                 if(d<best || (d==0 && best>0)) { best=d; target=int(i); }
             }
+            // Degrade (2026-12-22): with no readable slot the drop is hidden, never left standing at a stale place.
+            if(!usable && !no_slot_logged_) { no_slot_logged_=true; OutputDebugStringW(L"LiquidGlass hover: no usable taskbar slot read; the drop stays hidden\n"); }
         }
         last_target_=target;
         // Press and open response. The primary button state is read, never hooked. A press
@@ -1152,14 +1201,16 @@ public:
         for(size_t i=0;i<s.pills.size();++i) {
             // Drop and slide modes: native hover highlights (current or fading out) belong to
             // the moving shape, except steady ones (see steady_).
+            bool hovered{},steady{};
             if(style.hover_drop) {
-                const float c=(s.pills[i].left+s.pills[i].right)/2; bool hovered{},steady{};
+                const float c=(s.pills[i].left+s.pills[i].right)/2;
                 for(auto const& h:recent_hover_) if(std::abs(h.first-c)<1) hovered=true;
                 for(float k:steady_) if(std::abs(k-c)<1) steady=true;
                 if(!hovered && !steady && s.presence[i]>0.3F) { steady_.push_back(c); steady=true; }
                 if(hovered && !steady) continue;
             }
             auto const& r=s.pills[i];
+            if(pills.size()>=lg_live::max_glass_surfaces) continue;  // Never write past the surface budget.
             float grow=1;
             {
                 const float c0=(r.left+r.right)/2; const ULONGLONG at=GetTickCount64();
@@ -1174,11 +1225,12 @@ public:
             if(style.hover_drop==1) {
                 // Round preset: the remaining highlights (the active application) take the
                 // drop's resting shape, from the slot under them, instead of the native shape.
+                // No marker on them (2026-12-22): the window in front gets nothing of its own.
                 const float c=(r.left+r.right)/2; lg_layout::Rect t=r;
                 for(auto const& slot:s.targets) if(c>=slot.left && c<slot.right) t=slot;
                 const float round=t.width()<t.height()*1.6F ? std::min(t.height(),t.width()+6) : 0;
                 const float w=(round>0 ? round : t.width())*pill_scale, h=(round>0 ? round : t.height())*pill_scale, cy=(t.top+t.bottom)/2;
-                pills.push_back({(t.left+t.right)/2-w/2+pose.first,cy-h/2+pad,w,h,std::min(h,w)/2,pill_presence});
+                pills.push_back({(t.left+t.right)/2-w/2+pose.first,cy-h/2+pad,w,h,std::min(h,w)/2,presence[pills.size()]});
                 continue;
             }
             { const float w=r.width()*pill_scale,h=r.height()*pill_scale,cx=(r.left+r.right)/2,cy=(r.top+r.bottom)/2;
@@ -1197,6 +1249,18 @@ public:
                 drop_.slot=t; drop_.radius=size_t(target)<s.target_radius.size() ? s.target_radius[size_t(target)] : 4.0F;
             }
             if(drop_.live) {
+                if(target>=0) pointer_in_bar_at_=now;
+                // The pointer left the bar: keep the self-redraws open while the drop fades, and
+                // after 700 ms outside drop it outright, so a held last frame can never keep a
+                // droplet frozen on an icon (2026-12-22, maximised window with no new frames).
+                if(target<0) {
+                    const ULONGLONG outside=pointer_in_bar_at_ ? now-pointer_in_bar_at_ : 0;
+                    if(outside>700) {
+                        if(cut_notes_<10) { ++cut_notes_; wchar_t row[180]{};
+                            swprintf_s(row,L"LiquidGlass drop: cut after %llu ms outside the bar, the pointer left\n",(unsigned long long)outside); hover_note(row); }
+                        drop_.live=false; fade_until_=0;
+                    } else fade_until_=now+400;
+                }
                 auto const& t=drop_.slot; const float centre=(t.left+t.right)/2;
                 // Pressed: the drop is squeezed. Opened: a velocity kick makes it swell past
                 // full size once and settle (the spring is critically damped, so no ringing).
@@ -1205,7 +1269,12 @@ public:
                 if(opened && !slide) drop_.vs+=5.0F;
                 auto spring=[dt](float& v,float& vel,float goal,float omega){ vel+=(omega*omega*(goal-v)-2*omega*vel)*dt; v+=vel*dt; };
                 spring(drop_.x,drop_.vx,goal_x,26); spring(drop_.width,drop_.vw,goal_w,22); spring(drop_.scale,drop_.vs,goal_s,20);
-                if(target<0 && drop_.scale<0.03F) drop_.live=false;
+                if(target<0 && drop_.scale<0.03F) {
+                    if(cut_notes_<10) { ++cut_notes_; const ULONGLONG outside=pointer_in_bar_at_ ? now-pointer_in_bar_at_ : 0;
+                        wchar_t row[180]{};
+                        swprintf_s(row,L"LiquidGlass drop: faded out on its own after %llu ms outside the bar\n",(unsigned long long)outside); hover_note(row); }
+                    drop_.live=false;
+                }
                 const float sc=std::clamp(drop_.scale,0.0F,1.15F);
                 // Near-square slots get a round drop (diameter from the slot height, at most 6 DIP
                 // wider than the slot); labelled buttons keep a capsule. Speed stretches it.
@@ -1224,6 +1293,13 @@ public:
                     pills.push_back({drop_.x-w/2,cy-h/2+pad,w,h,std::min(h,w)/2,1.0F});
                 }
             }
+        }
+        if(target!=note_target_ && hover_notes_<40) {
+            note_target_=target; ++hover_notes_;
+            wchar_t row[200]{};
+            swprintf_s(row,L"LiquidGlass drop: target %d of %zu slots, cursor %.0f, drop x=%.0f live=%d presents=%u\n",
+                target,s.targets.size(),x,drop_.live ? drop_.x : -1.0F,int(drop_.live),presents);
+            hover_note(row);
         }
         // Two pills lying on each other show a seam where their rims meet. A steady highlight
         // (the focused application) therefore gives way to the moving hover shape by as much as

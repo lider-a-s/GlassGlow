@@ -318,12 +318,13 @@ try {
     }
     if($Unbounded){
         # The stop request is read while the session runs; the stop command is sent again until the
-        # controller takes it, and the session must have ended 30 s after the first request.
+        # controller takes it, and the session must have ended 60 s after the first request (the keeper's stop
+        # waits 45 s for the diagnostics cleanup, 2026-12-23).
         while(!$process.WaitForExit(500)){
             if(!(& $stopRequested)){continue}
             if(!$stopAsked){$stopAsked=[Diagnostics.Stopwatch]::StartNew()}
             if(!$taken){& $hostExe --command $session stop 2>$null | Out-Null; $taken=$LASTEXITCODE -eq 0}
-            if($stopAsked.Elapsed.TotalSeconds -gt 30){throw 'Runtime did not stop within 30 s of the stop request'}
+            if($stopAsked.Elapsed.TotalSeconds -gt 60){throw 'Runtime did not stop within 60 s of the stop request'}
         }
     }
     elseif(!$process.WaitForExit(($Seconds+15)*1000)){throw 'Runtime did not acknowledge bounded shutdown'}

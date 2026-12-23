@@ -43,101 +43,45 @@ static void print_style(std::ostream& out,lg_style::GlassStyle const& s) {
        <<" backdrop="<<backdrop_names[std::min<unsigned>(unsigned(s.backdrop),2)]<<" backdrop_recording="<<(s.backdrop_recording ? "on" : "off")<<" auto_hide="<<(s.auto_hide ? "1" : "0")<<'\n';
 }
 static std::string printed(lg_style::GlassStyle const& s) { std::ostringstream text; print_style(text,lg_style::normalize(s)); return text.str(); }
-// The fixed presets, offered as read-only style profiles. "default" is another name for taskbar.
-static bool builtin_style(std::wstring_view name,lg_style::GlassStyle& out) {
-    std::wstring lower(name); for(auto& c:lower) c=wchar_t(std::towlower(c));
-    if(lower==L"taskbar" || lower==L"default") out=lg_style::GlassStyle{}; else if(lower==L"site") out=lg_style::site();
-    else if(lower==L"crystal") out=lg_style::crystal(); else if(lower==L"silk") out=lg_style::silk();
-    else if(lower==L"liquid") out=lg_style::liquid(); else if(lower==L"prism") out=lg_style::prism(); else return false;
-    return true;
-}
-static constexpr wchar_t const* builtin_names[]{L"taskbar",L"site",L"crystal",L"silk",L"liquid",L"prism"};
-static void apply_style_argument(lg_style::GlassStyle& s,std::wstring_view argument) {
-    if(argument==L"reset") { s=lg_style::GlassStyle{}; return; }
-    const auto split=argument.find(L'='); if(split==std::wstring_view::npos) throw std::runtime_error("style argument must be key=value");
-    const auto key=argument.substr(0,split); const std::wstring value(argument.substr(split+1));
-    if(key==L"preset") {
-        // A preset is a look: quality, battery_saver, follow and backdrop stay as they are.
-        lg_style::GlassStyle preset; if(!builtin_style(value,preset)) throw std::runtime_error("unknown preset");
-        s=lg_style::with_look(s,preset); return;
-    }
-    if(key==L"backdrop") {
-        if(value==L"auto") s.backdrop=lg_style::Backdrop::automatic; else if(value==L"live") s.backdrop=lg_style::Backdrop::live;
-        else if(value==L"still") s.backdrop=lg_style::Backdrop::still; else throw std::runtime_error("unknown backdrop (auto, live, still)"); return;
-    }
-    // With backdrop auto: a screen recording by another application also keeps the still backdrop.
-    if(key==L"backdrop_recording" && (value==L"on" || value==L"off")) { s.backdrop_recording=value==L"on"; return; }
-    // Taskbar auto-hide support: on keeps the glass through Windows' hide/reveal; off leaves the taskbar native in auto-hide.
-    if(key==L"auto_hide" && (value==L"on" || value==L"off")) { s.auto_hide=value==L"on"; return; }
-    // Shape presets for the bar and the flyout: round (capsule, hover drop, round highlights) or
-    // classic (the native 8 DIP corner, native-shaped hover and highlights).
-    if(key==L"corners") {
-        if(value==L"round") { s.radius=lg_style::GlassStyle{}.radius; s.hover_drop=1; } else if(value==L"classic") { s.radius=8.0F; s.hover_drop=2; } else throw std::runtime_error("unknown corners"); return;
-    }
-    // Glass presets for Task View: blurred or unblurred wallpaper behind the glass.
-    if(key==L"blur") {
-        if(value==L"on") s.backdrop_blur=1; else if(value==L"off") s.backdrop_blur=0; else throw std::runtime_error("unknown blur"); return;
-    }
-    // Task View trial: the glass follows the windows (on) or waits for the layout to rest (off).
-    if(key==L"follow" && (value==L"on" || value==L"off")) { s.follow=value==L"on"; return; }
-    // Quality profile (frame cap and Task View follow) and the opt-in switch to power-saver on battery.
-    if(key==L"quality") {
-        if(value==L"custom") s.quality=lg_style::Quality::custom; else if(value==L"visual-first") s.quality=lg_style::Quality::visual_first;
-        // "balanced" is the former name of this profile; styles saved before 2026-11-17 hold it.
-        else if(value==L"power-saver" || value==L"balanced") s.quality=lg_style::Quality::power_saver;
-        else throw std::runtime_error("unknown quality (custom, visual-first, power-saver)"); return;
-    }
-    if(key==L"battery_saver" && (value==L"on" || value==L"off")) { s.battery_saver=value==L"on"; return; }
-    if(key==L"profile") {
-        if(value==L"bevel") s.profile=lg_style::Profile::bevel; else if(value==L"rounded") s.profile=lg_style::Profile::rounded;
-        else if(value==L"soft") s.profile=lg_style::Profile::soft; else if(value==L"hyperbolic") s.profile=lg_style::Profile::hyperbolic;
-        else throw std::runtime_error("unknown profile"); return;
-    }
-    if(key==L"tint_mode") {
-        if(value==L"inverted") s.inverted_tint=1; else if(value==L"follow-theme") s.inverted_tint=0; else throw std::runtime_error("unknown tint_mode"); return;
-    }
-    if(key==L"theme") {
-        if(value==L"system") s.theme=lg_style::Theme::system; else if(value==L"dark") s.theme=lg_style::Theme::dark;
-        else if(value==L"light") s.theme=lg_style::Theme::light; else throw std::runtime_error("unknown theme"); return;
-    }
-    wchar_t* end{}; const float number=std::wcstof(value.c_str(),&end);
-    if(value.empty() || !end || *end) throw std::runtime_error("style value must be a number");
-    struct Field { wchar_t const* name; float lg_style::GlassStyle::* member; };
-    static constexpr Field fields[]{{L"ior",&lg_style::GlassStyle::ior},{L"thickness",&lg_style::GlassStyle::thickness},
-        {L"roughness",&lg_style::GlassStyle::roughness},{L"dispersion",&lg_style::GlassStyle::dispersion},{L"tint",&lg_style::GlassStyle::tint},
-        {L"shoulder",&lg_style::GlassStyle::shoulder},{L"edge",&lg_style::GlassStyle::edge},{L"bias",&lg_style::GlassStyle::bias},
-        {L"exponent",&lg_style::GlassStyle::exponent},{L"front",&lg_style::GlassStyle::front},{L"scene_distance",&lg_style::GlassStyle::scene_distance},
-        {L"radius",&lg_style::GlassStyle::radius},{L"reflection",&lg_style::GlassStyle::reflection},{L"light_x",&lg_style::GlassStyle::light_x},
-        {L"light_y",&lg_style::GlassStyle::light_y},{L"compact_roughness",&lg_style::GlassStyle::compact_roughness},
-        {L"compact_tint",&lg_style::GlassStyle::compact_tint},{L"light_tint",&lg_style::GlassStyle::light_tint},{L"fake_tint",&lg_style::GlassStyle::fake_tint},{L"island_merge",&lg_style::GlassStyle::island_merge},
-        {L"pill_merge",&lg_style::GlassStyle::pill_merge},{L"compact_depth",&lg_style::GlassStyle::compact_depth},{L"island_padding",&lg_style::GlassStyle::island_padding}};
-    if(key==L"refraction") { s.refraction=number!=0; return; }
-    if(key==L"hover_drop") { s.hover_drop=number>=2 ? 2 : number!=0; return; }
-    if(key==L"edge_mirror") { s.edge_mirror=number!=0; return; }
-    if(key==L"backdrop_blur") { s.backdrop_blur=number!=0; return; }
-    if(key==L"follow") { s.follow=number!=0; return; }
-    if(key==L"battery_saver") { s.battery_saver=number!=0; return; }
-    if(key==L"backdrop_recording") { s.backdrop_recording=number!=0; return; }
-    if(key==L"auto_hide") { s.auto_hide=number!=0; return; }
-    for(auto const& field:fields) if(key==field.name) { s.*field.member=number; return; }
-    throw std::runtime_error("unknown style key");
-}
-// Saved style: %LOCALAPPDATA%\LiquidGlass\style.txt, one line of key=value tokens in the
+#include "style_text.hpp"
+// Saved style: %LOCALAPPDATA%\GlassGlow\style.txt, one line of key=value tokens in the
 // style-show format. Written by every style command; applied when a session starts.
-// Style profiles (2026-11-20): named looks in %LOCALAPPDATA%\LiquidGlass\profiles,
+// Style profiles (2026-11-20): named looks in %LOCALAPPDATA%\GlassGlow\profiles,
 // one NAME.txt each in the same format, and the name last applied or saved in profile.txt.
 static std::filesystem::path data_path() {
     wchar_t base[MAX_PATH]{};
     const auto length=GetEnvironmentVariableW(L"LOCALAPPDATA",base,MAX_PATH);
     if(!length || length>=MAX_PATH) return {};
-    return std::filesystem::path(base)/L"LiquidGlass";
+    return std::filesystem::path(base)/L"GlassGlow";
 }
 static std::filesystem::path style_path() { const auto base=data_path(); return base.empty() ? base : base/L"style.txt"; }
+// Diagnostics connection names (2026-12-23, simplify-4): this 26H2 shell accepts only the first
+// VisualDiagConnection1 per logon; every later injection answers ERROR_NOT_FOUND even after a clean
+// cleanup ACK (cleanup=1 unsubscribed=1), and an Explorer restart does not reset it while a new logon
+// does. Eight names are tried in order from a persisted counter, so a new session does not retry a
+// name whose connection has already been consumed; only ERROR_NOT_FOUND advances to the next name.
+static constexpr unsigned diag_name_count=8;
+static std::filesystem::path diag_name_counter_path() {
+    const auto base=data_path(); return base.empty() ? base : base/L"always-on"/L"diag-name-counter.txt";
+}
+static unsigned load_diag_name_index() {
+    const auto path=diag_name_counter_path(); if(path.empty()) return 1;
+    std::ifstream in(path,std::ios::binary); if(!in) return 1;
+    unsigned value=0; in>>value; if(!in) return 1;
+    return value>=1 && value<=diag_name_count ? value : 1;
+}
+static void save_diag_name_index(unsigned value) {
+    const auto path=diag_name_counter_path(); if(path.empty()) return;
+    std::error_code error; std::filesystem::create_directories(path.parent_path(),error);
+    std::ofstream out(path,std::ios::binary|std::ios::trunc); if(!out) return;
+    out<<value;
+}
+static std::string diag_name(unsigned index) { return "VisualDiagConnection"+std::to_string(index); }
 // ---- A hang of the taskbar's thread (2026-12-04): the thread stopped as the Win+Space switcher opened, and Windows
 // closed Explorer 15 s later ("stopped interacting with Windows") with no dump, so where it waited is unknown. When
 // the runtime's watch reports the taskbar thread stalled for 5 s (dispatch_stall_ms), this host saves one minidump
 // of Explorer, from outside it as a dump should be made: every thread's stack and context, the modules (unloaded
-// ones too) and the handles; no heap. Once per session, and none while 5 are kept in %LOCALAPPDATA%\LiquidGlass\dumps
+// ones too) and the handles; no heap. Once per session, and none while 5 are kept in %LOCALAPPDATA%\GlassGlow\dumps
 // (read dumps can be deleted manually). A line per dump goes to dumps.txt there. Written on a worker thread, so the
 // heartbeat goes on meanwhile.
 [[maybe_unused]] static constexpr unsigned hang_dumps_kept=5;
@@ -184,13 +128,19 @@ static std::wstring write_hang_dump(DWORD pid,uint64_t start,std::wstring const&
     return result;
 #endif
 }
-// Written whole to a new file, then moved over the old one.
+// Written whole to a new file, then moved over the old one. The runtime reads it every 250 ms while the file exists,
+// so an in-place write is taken as well; that is the way out when the move is refused (2026-12-23: the rename over an
+// existing style.txt failed in this toolchain, and the panel saw "style_saved=0").
 static void write_text(std::filesystem::path const& path,std::string const& text) {
     if(path.empty()) throw std::runtime_error("LOCALAPPDATA unavailable");
     std::filesystem::create_directories(path.parent_path());
     auto temporary=path; temporary+=L".tmp";
     { std::ofstream file(temporary,std::ios::binary|std::ios::trunc); file<<text; if(!file.flush()) throw std::runtime_error("style file write failed"); }
-    std::filesystem::rename(temporary,path);
+    try { std::filesystem::rename(temporary,path); return; } catch(...) {}
+    std::error_code ignored;
+    { std::ofstream file(path,std::ios::binary|std::ios::trunc); file<<text;
+      if(!file.flush()) { std::filesystem::remove(temporary,ignored); throw std::runtime_error("style file write failed"); } }
+    std::filesystem::remove(temporary,ignored);
 }
 static void save_style_file(std::filesystem::path const& path,lg_style::GlassStyle const& style) { write_text(path,printed(style)); }
 static void save_style(lg_style::GlassStyle const& style) { try { save_style_file(style_path(),style); } catch(...) { std::cout<<"style_saved=0\n"; } }
@@ -211,7 +161,7 @@ static bool load_style(lg_style::GlassStyle& style) {
     if(std::filesystem::exists(style_path())) std::cout<<"style_file_ignored=1\n"; // A damaged file never blocks a session.
     return false;
 }
-// ---- The Explorer surfaces' switches (M5 S5): %LOCALAPPDATA%\LiquidGlass\surfaces.txt, one line
+// ---- The Explorer surfaces' switches (M5 S5): %LOCALAPPDATA%\GlassGlow\surfaces.txt, one line
 // "surfaces KEY=on|off ...". Written by every surfaces command; put on the channel when a session
 // starts. A key this build does not know is skipped (a newer build's file), a family missing from
 // the file is on.
@@ -388,7 +338,7 @@ int wmain(int argc,wchar_t** argv) {
             lg_style::GlassStyle style; if(!load_style(style)) style=lg_style::GlassStyle{};
             for(int i=2;i<argc;++i) apply_style_argument(style,argv[i]);
             style=lg_style::normalize(style);
-            if(argc>2) { try { save_style_file(style_path(),style); } catch(...) { std::cout<<"style_saved=0\n"; return 1; } }
+            if(argc>2) { try { save_style_file(style_path(),style); } catch(std::exception const& error) { std::cout<<"style_saved=0 reason="<<error.what()<<"\n"; return 1; } catch(...) { std::cout<<"style_saved=0\n"; return 1; } }
             print_style(std::cout,style); if(argc>2) std::cout<<"style_saved=1\n";
             return 0;
         }
@@ -563,13 +513,26 @@ int wmain(int argc,wchar_t** argv) {
             auto initialize=xaml ? reinterpret_cast<decltype(&InitializeXamlDiagnosticsEx)>(GetProcAddress(xaml,"InitializeXamlDiagnosticsEx")) : nullptr;
             if(!initialize) throw std::runtime_error("documented diagnostics export unavailable");
             InterlockedIncrement(&data.connections);
-            const auto result=initialize(L"VisualDiagConnection1",pid,L"",argv[3],runtime_clsid,id.c_str());
+            // Names from the persisted counter, each logged; a consumed name answers ERROR_NOT_FOUND and
+            // the next one is tried in the same process (simplify-4).
+            HRESULT result=E_FAIL; unsigned index=load_diag_name_index(); bool tried[diag_name_count+1]{};
+            for(unsigned step=0;step<diag_name_count;++step) {
+                if(index<1 || index>diag_name_count) index=1;
+                if(tried[index]) break;
+                tried[index]=true;
+                const auto text=diag_name(index); const std::wstring name(text.begin(),text.end());
+                result=initialize(name.c_str(),pid,L"",argv[3],runtime_clsid,id.c_str());
+                std::cout<<"initialize_try name="<<text<<" result="<<result<<'\n';
+                if(SUCCEEDED(result)) { save_diag_name_index(index>=diag_name_count ? 1 : index+1); break; }
+                if(result!=HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) break;
+                index=index>=diag_name_count ? 1 : index+1;
+            }
             if(FAILED(result)) { std::cout<<"initialize_failed="<<result<<'\n'; return 1; }
         }
         // Flyout builds ask for a short-lived locator connection by signalling this event.
         const HANDLE locate=native ? CreateEventW(nullptr,FALSE,FALSE,(L"Local\\LiquidGlassLocate-"+std::to_wstring(pid)).c_str()) : nullptr;
         const auto deadline=GetTickCount64()+uint64_t(seconds)*1000;
-        bool stop_sent{}; uint64_t stop_deadline{};
+        bool stop_sent{}; uint64_t stop_deadline{}; uint64_t stop_logged{};
         // The hang dump's thread (write_hang_dump), joined before the channel goes: a session ended by Explorer's
         // end (Windows closes a hung one about 15 s in) waits for a dump begun at 5 s.
         struct Dumper { std::thread thread; ~Dumper() { if(thread.joinable()) thread.join(); } } dumper;
@@ -612,9 +575,18 @@ int wmain(int argc,wchar_t** argv) {
             Command command; const bool requested=channel.read(command) && command.stop;
             if(((!unbounded && GetTickCount64()>=deadline) || requested) && !stop_sent) {
                 if(!requested) channel.write(false,false,30,false,true);
-                stop_sent=true; stop_deadline=GetTickCount64()+10000;
+                // A stop waits for the diagnostics cleanup, not 10 s (2026-12-23): ending a running session too early left
+                // the pending marker behind and every reconnect refused until Explorer restarted.
+                stop_sent=true; stop_deadline=GetTickCount64()+45000; stop_logged=GetTickCount64();
             }
-            if(stop_sent && (owned || GetTickCount64()>=stop_deadline)) break;
+            if(stop_sent) {
+                const auto now=GetTickCount64();
+                if(now-stop_logged>=5000) {
+                    stop_logged=now;
+                    std::cout<<"stop_waiting cleanup="<<read32(data.cleanup)<<" unsubscribed="<<read32(data.unsubscribed)<<" elapsed_ms="<<(now-(stop_deadline-45000))<<'\n';
+                }
+                if(owned || now>=stop_deadline) break;
+            }
             Sleep(100);
         }
         if(beat_at && GetTickCount64()-beat_at>longest_pause) longest_pause=GetTickCount64()-beat_at;
@@ -628,4 +600,3 @@ int wmain(int argc,wchar_t** argv) {
         return owned || (read32(data.cleanup)==1 && read32(data.unsubscribed)==1 && !read32(data.error) && !read32(data.debug_issues)) ? 0 : 1;
     } catch(std::exception const& e) { std::cerr<<"FAIL "<<e.what()<<'\n'; return 1; }
 }
-

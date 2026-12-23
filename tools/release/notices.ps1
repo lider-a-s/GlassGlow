@@ -57,7 +57,7 @@ with that compiler. The parts they contain, with their licences and the notices 
    Apache License v2.0 with LLVM Exceptions. https://llvm.org
 2. MinGW-w64 runtime (mingw-w64 $($info.mingw_w64)). https://www.mingw-w64.org
 3. C++/WinRT $($info.cppwinrt), headers compiled into the binaries that use Windows Runtime types
-   (taskbar_runtime.dll, shell_glass_tap.dll, shell_glass_host.exe, lg_panel.exe).
+   (taskbar_runtime.dll, shell_glass_tap.dll, shell_glass_host.exe, GlassGlow.exe).
    MIT License, Copyright (c) Microsoft Corporation. https://github.com/microsoft/cppwinrt
 
 $rule

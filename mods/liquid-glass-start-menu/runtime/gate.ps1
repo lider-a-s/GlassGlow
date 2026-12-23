@@ -71,6 +71,7 @@ param([int]$Cycles=100,[int]$Minutes=120,[int]$HoldMs=3000,[int]$SwitcherHoldMs=
     [string]$TipPoints='auto',[int]$TipHoldMs=1500,[switch]$KeepFeOpen,[switch]$NoPaintCheck,[switch]$Native,
     [switch]$AlarmBanners,[int]$DwmEverySec=60)
 $ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot '../../liquid-glass-taskbar/runtime/state_migration.ps1')
 $Flows=@($Flows | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ }) # "a,b" through pwsh -File is one string
 $s9Flows=@('ContextMenu','ToolbarMenu','FeTooltips','JumpList','Banner','DesktopName')
 $known=@('Start','Search','NotificationCenter','QuickSettings','Switcher','WinX','Osd','SnapLayouts','SnapAssist','Tooltips')+$s9Flows+'Window'
@@ -846,7 +847,7 @@ while((Remaining).Count -gt 0 -or $runClock.Elapsed.TotalMinutes -lt $Minutes){
   }
   # The supervisor runs with an encoded command line: find it through its state file.
   if($targets.Count -or $Native){
-    $sv=$null; try { $sv=Get-Content -Raw (Join-Path $env:LOCALAPPDATA 'LiquidGlass\always-on\shell-glass\state.json') | ConvertFrom-Json } catch {}
+    $sv=$null; try { $sv=Get-Content -Raw (Join-Path $env:LOCALAPPDATA 'GlassGlow\always-on\shell-glass\state.json') | ConvertFrom-Json } catch {}
     $svp=if($sv){ Get-Process -Id $sv.supervisor_pid -ErrorAction SilentlyContinue }
     $same=try{ $svp -and $svp.StartTime -and $svp.StartTime.ToUniversalTime() -eq ([datetime]$sv.supervisor_start).ToUniversalTime() }catch{ $false } # a reused ID may hide its start time
     if(!$same){

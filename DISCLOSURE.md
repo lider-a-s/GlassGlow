@@ -18,7 +18,7 @@ Run it only on a PC you own or administer.
 | **Shell glass** (`shell_glass_tap.dll`) | your user | `StartMenuExperienceHost.exe`, `SearchHost.exe`, `ShellExperienceHost.exe`, `ShellHost.exe` | One `shell_glass_host.exe` per panel, through the same XAML diagnostics interface, when the panel is shown. These hosts are app containers: the build folder is made readable by their app-container identities. |
 | **DWM fake glass** (`lg_dwm_adapter.dll`), optional | `dwm.exe`'s own account | `dwm.exe` | `lg_dwm_launcher.exe`, run elevated, writes the DLL's path into DWM and starts a thread at `LoadLibraryW` (it takes the debug privilege for that). At sign-in a scheduled task with highest privileges runs it. |
 | **Backdrop helper** (`lg_backdrop_helper.exe`), with the DWM part | your user, or elevated for classic title bars | its own process | Asks DWM for an Acrylic backdrop on the windows the rules take (`DwmSetWindowAttribute`), and gives every window its own type back when it stops. |
-| **Tray panel** (`lg_panel.exe`) | your user | its own process; while its settings window is open, a second one (`lg_panel.exe --window`) | Started by you, from its Start menu entry, or at sign-in (below). It loads nothing into other processes: every change goes through the project's own scripts in PowerShell 7 (`startup.ps1`, `always_on.ps1`, `style.ps1`, `grant_access.ps1`) or `session_host.exe`, and a change to the DWM part asks for administrator rights. |
+| **Tray panel** (`GlassGlow.exe`) | your user | its own process; while its settings window is open, a second one (`GlassGlow.exe --window`) | Started by you, from its Start menu entry, or at sign-in (below). It loads nothing into other processes: every change goes through the project's own scripts in PowerShell 7 (`startup.ps1`, `always_on.ps1`, `style.ps1`, `grant_access.ps1`) or `session_host.exe`, and a change to the DWM part asks for administrator rights. |
 
 Inside Explorer the taskbar glass also places hooks that stay in Explorer: in-context window-event hooks (to notice
 the Win+Space switcher, menus, tooltips and other shell windows as they are made), a style hook on XAML controls
@@ -68,7 +68,8 @@ number of functions in `dwmcore.dll`, `udwm.dll` and `wuceffects.dll` (DWM's eff
 | `%ProgramFiles%\LiquidGlass\dwm\<build>\` | The DWM part's installed copy (administrators may change it; DWM may read it). |
 | `%ProgramData%\LiquidGlass\dwm\` | The DWM adapter's settings and logs (administrators only), and in `bin\` the copy of the adapter that DWM loads, named by its hash (DWM may read it). The adapter's log can name the windows it handles, with up to 64 characters of their titles. |
 
-There is no telemetry, no update check and no network access at run time. The pin tool (developer tooling, not
+There is no telemetry and no automatic update check. No network access happens at run time except when you click
+"检查更新" on the About page, which requests GitHub's releases API. The pin tool (developer tooling, not
 part of a running install) downloads Microsoft's public symbols and DWM's files from Microsoft's symbol server.
 
 ## Starting at sign-in, and removing it

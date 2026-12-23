@@ -4,6 +4,7 @@
 #include <dwmapi.h>
 #include "capture_watch.hpp"
 #include "control_channel.hpp"
+#include "style_text.hpp"
 #include "tick_census.hpp"
 #include "taskbar_surface.hpp"
 #ifdef LG_RUNTIME_FLYOUTS
@@ -81,6 +82,9 @@ class Runtime {
 #endif
 #endif
     uint64_t revision_{},style_revision_{};
+    // The saved style the panel writes (2026-12-23): its stamp, when it was last checked, and whether the look the
+    // session started with has been taken as seen already.
+    uint64_t style_file_stamp_{},style_file_check_{}; bool style_file_seen_{};
     // Quality profile: the style as requested, the cap in force (0: the session's own), and the
     // inputs that are read every two seconds (battery, display refresh).
     lg_style::GlassStyle requested_style_{}; unsigned profile_fps_{}; lg_style::Quality active_quality_{lg_style::Quality::custom};
@@ -382,6 +386,37 @@ private:
 #ifdef LG_RUNTIME_FLYOUTS
     bool border_logged_{}; unsigned colour_restarts_seen_{},hung_seen_{},back_seen_{};
 #endif
+    // The saved style as the panel keeps it (2026-12-23). The panel runs with the user's ordinary rights and cannot
+    // write this session's channel across the integrity boundary — it read "FAIL session not found" at 11:45 — so every
+    // change it makes goes to %LOCALAPPDATA%\GlassGlow\style.txt through the session host. Here the file's stamp is read
+    // every 250 ms (a stat, nothing else) and the file is read only when it changed; the look then becomes the requested
+    // one as if the change had come on the channel, and is written back to the channel so the panel reads it in step.
+    // Tokens this build does not know (the shell's text clarity) are skipped, not fatal.
+    void watch_style_file() {
+        const auto now=GetTickCount64();
+        if(now-style_file_check_<250) return; style_file_check_=now;
+        wchar_t base[MAX_PATH]{}; const auto length=GetEnvironmentVariableW(L"LOCALAPPDATA",base,MAX_PATH);
+        if(!length || length>=MAX_PATH) return;
+        const std::wstring path=std::wstring(base)+L"\\GlassGlow\\style.txt";
+        WIN32_FILE_ATTRIBUTE_DATA info{};
+        if(!GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&info)) return;
+        const uint64_t stamp=(uint64_t(info.ftLastWriteTime.dwHighDateTime)<<32|info.ftLastWriteTime.dwLowDateTime)^(uint64_t(info.nFileSizeLow)<<3);
+        if(stamp==style_file_stamp_) return; style_file_stamp_=stamp;
+        if(!style_file_seen_) { style_file_seen_=true; return; } // the session started with this file: nothing new yet
+        const HANDLE file=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(file==INVALID_HANDLE_VALUE) return;
+        char text[4096]{}; DWORD got=0; ReadFile(file,text,sizeof(text)-1,&got,nullptr); CloseHandle(file);
+        if(!got) return;
+        lg_style::GlassStyle style=requested_style_;
+        for(size_t start=0;start<got;) {
+            auto end=start; while(end<got && text[end]!=' ' && text[end]!='\r' && text[end]!='\n') ++end;
+            const std::string token(text+start,end-start); start=end+1;
+            if(token.empty() || token=="style") continue;
+            try { apply_style_argument(style,std::wstring(token.begin(),token.end())); } catch(...) {}
+        }
+        requested_style_=lg_style::normalize(style); style_known_=false;
+        try { channel_.write_style(requested_style_); } catch(...) {}
+    }
     void tick_body() {
 #ifdef LG_RUNTIME_FLYOUTS
         if(!border_logged_) { wchar_t row[120]{}; if(lg_live::border_answer(row,std::size(row))) { border_logged_=true; lg_flyout::log(std::wstring(row)+L"\n"); } }
@@ -402,6 +437,7 @@ private:
             { lg_style::GlassStyle style; uint64_t style_revision{};
               if(channel_.read_style(style,style_revision) && style_revision!=style_revision_) {
                   style_revision_=style_revision; requested_style_=style; style_known_=false; } }
+            watch_style_file();
             resolve_quality();
             TaskbarSurface::snapshot_request=read32(channel_.data().snapshot_request);
             InterlockedExchange(&channel_.data().snapshot_done,TaskbarSurface::snapshot_done);

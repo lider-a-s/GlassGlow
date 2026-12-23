@@ -35,7 +35,11 @@ function Get-LgAlwaysOnEnd {
 # count of early ends back to zero. The delay before the next session is Delays[early ends so far];
 # when the early ends have used all the delays the keeper gives up.
 function Get-LgAlwaysOnRetry {
-    param([int]$EarlyEnds,[double]$LivedSeconds,[int]$HealthySeconds,[int[]]$Delays)
+    param([int]$EarlyEnds,[double]$LivedSeconds,[int]$HealthySeconds,[int[]]$Delays,[switch]$RebindFault)
+    # 2026-12-23: a rebind after a fault is the lock screen's GPU pause (DXGI_ERROR_DEVICE_REMOVED): the device
+    # comes back within seconds of the unlock, so retry after 10 s and leave the early-end ladder alone. Older
+    # builds walked the 5/15/60 ladder and then gave up, which left the taskbar native for minutes after an unlock.
+    if($RebindFault){ return [pscustomobject]@{give_up=$false;early_ends=$EarlyEnds;delay=10} }
     if($LivedSeconds -ge $HealthySeconds){$EarlyEnds=0}
     if($EarlyEnds -ge $Delays.Count){return [pscustomobject]@{give_up=$true;early_ends=$EarlyEnds;delay=0}}
     [pscustomobject]@{give_up=$false;early_ends=$EarlyEnds+1;delay=$Delays[$EarlyEnds]}

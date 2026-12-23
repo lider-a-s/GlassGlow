@@ -33,17 +33,16 @@ Use the folder printed on the taskbar build's `BUILD PASS` line.
 
 ```powershell
 ./mods/liquid-glass-start-menu/runtime/build.ps1 -RuntimeBuild 'out/verify/taskbar-runtime/<stamp>'
-./mods/liquid-glass-dwm/adapter/build.ps1
 ./mods/liquid-glass-panel/build.ps1
 ```
 
 The shell build uses the same shader tree as the taskbar build. It writes to
-`out/verify/shell-glass/<stamp>`. The DWM build writes to `out/m6/build/<stamp>`.
-The tray panel writes `lg_panel.exe` to `out/verify/panel/<stamp>`; build it from
+`out/verify/shell-glass/<stamp>`. This release has no window-glass part.
+The tray panel writes `GlassGlow.exe` to `out/verify/panel/<stamp>`; build it from
 the same commit as the taskbar runtime, whose control channel it reads.
 
 `tools/release/build.ps1` runs all four from a clean commit and makes the
-release zip, with `lg_panel.exe` at its top. Beside the zip it writes the SPDX
+release zip, with `GlassGlow.exe` at its top. Beside the zip it writes the SPDX
 SBOM (`tools/release/sbom.ps1`) and `SHA256SUMS`, which the owner signs with the
 release key (`tools/release/sign.ps1`). The zip holds `THIRD-PARTY-NOTICES.txt`;
 `tools/release/notices.ps1` writes it from the compiler's own licence files, and
@@ -68,17 +67,7 @@ build's steps and compare the binaries with its `manifest.json`:
 It ends with `VERIFY PASS` when every binary matches. It lists any binary that
 differs and any toolchain version that differs from the release's.
 
-## Check the DWM pins
+## Check the window-glass pins
 
-The table check needs a pin table JSON. Supply its path with `-Table`.
-The reference check needs the matching DWM module copies and the x64 Windows
-SDK Debugging Tools (`cdb.exe`). It uses Microsoft's public symbols.
-Use `-Path` to pass the module copies, or place them at the paths listed in
-`check-reference.ps1` and run the commands below. These inputs live outside Git.
+This release has no window-glass part (2026-12-23), so there are no pins to check.
 
-```powershell
-./mods/liquid-glass-dwm/pins/check-table.ps1 -Table 'out/pins/table.json'
-./mods/liquid-glass-dwm/pins/check-reference.ps1
-```
-
-Use `-Headers` on the reference check to compare against the compiled-in pins.

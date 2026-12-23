@@ -7,6 +7,7 @@
 // glass pills at the same place; every change is reversible and restored on stop.
 #pragma once
 #include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.UI.Xaml.Automation.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
 #include <winrt/Windows.UI.Xaml.Hosting.h>
@@ -75,6 +76,9 @@ struct Snapshot {
     std::vector<float> attention; std::array<float,3> attention_rgb{0.97F,0.39F,0.05F};
     std::vector<Rect> targets; std::vector<float> target_radius;      // Every highlight slot (hover targets).
     std::vector<int> target_pill;            // Index into pills, or -1.
+    // The name each target's button carries (AutomationProperties), so the slot of the window in
+    // front can be found without a native highlight (2026-12-22: 26H2 draws none).
+    std::vector<std::wstring> target_names;
     float gap{-1};                           // Island gap, DIPs (-1 when one island).
 };
 
@@ -89,6 +93,19 @@ class TaskbarLayout final {
     // Windows' attention colour). Empty for the search box and the tray.
     struct Watch { std::vector<X::VisualStateGroup> groups; X::FrameworkElement indicator{nullptr}; };
     std::vector<Watch> watches_; bool attention_logged_{};
+    unsigned pill_notes_{}; ULONGLONG next_pill_note_{}; // Bounded diagnostic of the highlights and states.
+    // Parallel to borders_: the name each button carries (AutomationProperties), read once per scan.
+    std::vector<std::wstring> names_;
+    static std::wstring button_name(X::UIElement const& element) {
+        try {
+            if(auto obj=element.try_as<X::DependencyObject>()) {
+                const std::wstring name=X::Automation::AutomationProperties::GetName(obj).c_str();
+                if(!name.empty()) return name;
+            }
+            if(auto fe=element.try_as<X::FrameworkElement>()) return std::wstring(fe.Name());
+        } catch(...) {}
+        return {};
+    }
     // Parallel to borders_: the row item each border belongs to (its class name), for the off-bar note.
     std::vector<std::wstring> owners_; size_t off_logged_{}; int off_notes_{};
     std::vector<Highlight> hidden_;              // Every border we hid, for restore.
@@ -228,7 +245,7 @@ class TaskbarLayout final {
         fclose(file);
     }
     void scan() {
-        borders_.clear(); watches_.clear(); owners_.clear();
+        borders_.clear(); watches_.clear(); owners_.clear(); names_.clear();
         const int count=X::Media::VisualTreeHelper::GetChildrenCount(repeater_);
         child_count_=count;
         for(int i=0;i<count;++i) {
@@ -238,6 +255,7 @@ class TaskbarLayout final {
             for(auto name:{L"BackgroundElement",L"SearchPillBackgroundElement"})
                 if(auto fe=named(button,name,4)) if(auto border=fe.try_as<X::Controls::Border>()) {
                     borders_.push_back(border); owners_.push_back(std::wstring(type)); if(hiding_) hide(border);
+                    names_.push_back(button_name(button));
                     Watch w; if(app) { try { state_groups(button,3,w.groups); w.indicator=named(button,L"RunningIndicator",8); } catch(...) {} }
                     watches_.push_back(std::move(w));
                 }
@@ -341,7 +359,8 @@ public:
                 bool asks{}; if(b<watches_.size() && !watches_[b].groups.empty()) { try { asks=attention(watches_[b]); if(asks) indicator_rgb(watches_[b].indicator,s.attention_rgb); } catch(...) {} }
                 s.attention.push_back(asks ? 1.0F : 0.0F); any_attention|=asks;
             }
-            if(!search) { s.targets.push_back(pill); s.target_radius.push_back(radius); s.target_pill.push_back(index); }
+            if(!search) { s.targets.push_back(pill); s.target_radius.push_back(radius); s.target_pill.push_back(index);
+                          s.target_names.push_back(b<names_.size() ? names_[b] : std::wstring{}); }
         }
         if(off!=off_logged_ && off_notes_<12) {
             ++off_notes_; off_logged_=off; wchar_t line[320];
@@ -390,6 +409,19 @@ public:
             Rect m=has_buttons ? a : b; if(has_buttons && has_tray) { m.left=std::min(a.left,b.left); m.right=std::max(a.right,b.right); }
             if(!has_buttons && !has_tray) m={edge,top,bar_width-edge,bottom};
             s.islands={m}; s.taskbar_clip=m; s.tray_clip=m;
+        }
+        // Diagnostic (2026-12-22): what the native highlights and the buttons' visual states are,
+        // so the active application's slot can be identified on this taskbar.
+        if(pill_notes_<10 && GetTickCount64()>=next_pill_note_) {
+            next_pill_note_=GetTickCount64()+2500; ++pill_notes_;
+            std::wstring line=L"LiquidGlass pills: ";
+            for(size_t i=0;i<s.pills.size();++i) { wchar_t part[110]; swprintf_s(part,L"[c=%.0f p=%.2f] ",(s.pills[i].left+s.pills[i].right)/2,s.presence[i]); line+=part; }
+            if(s.pills.empty()) line+=L"none";
+            line+=L" states: ";
+            for(size_t w=0;w<watches_.size();++w) for(auto const& g:watches_[w].groups) if(auto st=g.CurrentState()) { line+=st.Name().c_str(); line+=L","; }
+            line+=L" names: ";
+            for(size_t i=0;i<s.target_names.size();++i) { line+=L"\""; line+=s.target_names[i]; line+=L"\", "; }
+            note(line+L"\n");
         }
         return s;
     }

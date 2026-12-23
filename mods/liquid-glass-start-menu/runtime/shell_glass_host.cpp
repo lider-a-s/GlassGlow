@@ -48,7 +48,7 @@ void log(std::wstring const& line) { SYSTEMTIME t; GetLocalTime(&t); wchar_t s[3
 // Manual shell tint strength written by the panel's "文字清晰度" slider: 0 = 35% dark tint, 1 = 45%.
 float shell_clarity() {
     char const* base=std::getenv("LOCALAPPDATA"); if(!base || !*base) return 0.0F;
-    std::ifstream in(std::string(base)+"\\LiquidGlass\\shell-clarity.txt");
+    std::ifstream in(std::string(base)+"\\GlassGlow\\shell-clarity.txt");
     float v=0.0F; if(!(in>>v) || !std::isfinite(v)) return 0.0F;
     return std::clamp(v,0.0F,1.0F);
 }
@@ -304,7 +304,7 @@ int wmain(int argc,wchar_t** argv) {
             }
             return {};
         };
-        ULONGLONG others_gone_at{}; unsigned frames_since_gone{}; ULONGLONG waited_from{};
+        ULONGLONG others_gone_at{}; unsigned frames_since_gone{}; ULONGLONG waited_from{}; ULONGLONG closed_at{};
         auto reset_target=[&]{ shown=false; excluded=false; hidden_native=false; source.reset(); seen_sequence=-1;
             need_seen=-1; shapes_due=true; card_r={}; card_g={}; frame_r=0; frame_g={}; shape_wait=0; islands_still=0; planned_raw={}; opening_radius=0; plans_told=0; };
         // Shapes decided before (M4 S8, 2026-11-23): the media card and Notification Center could change
@@ -682,6 +682,17 @@ int wmain(int argc,wchar_t** argv) {
                     applied_islands.empty() ? -1.0F : applied_islands[0].left,applied_islands.empty() ? -1.0F : applied_islands[0].top,applied_islands.empty() ? 0.0F : applied_islands[0].width,applied_islands.empty() ? 0.0F : applied_islands[0].height,applied_islands.empty() ? 0.0F : applied_islands[0].radius,width,height,ch.width,ch.height);
                 swprintf_s(row,L"opening %u closed: shown %llu ms, presents %u, first present %lld ms, ahead %u (max %ld px)%ls",openings,GetTickCount64()-opened_at,
                     presents-presents_at_open,first_present ? (long long)(first_present-opened_at) : -1LL,predicted,lead_max,extra); log(row);
+                closed_at=GetTickCount64();
+            }
+            // Idle park (2026-12-22, memory): a glass kept for a flyout that has been closed for a while is
+            // memory spent on nothing. Released after 10 s closed and rebuilt at the next showing by the
+            // resize above, which is the same build a size change makes; the opening after it pays that
+            // build once, openings inside the 10 s keep the glass.
+            if(!shown && glass && closed_at && GetTickCount64()-closed_at>=10000) {
+                glass.reset(); input=nullptr; source.reset(); width=0; height=0;
+                if(excluded) { affinity(*current,WDA_NONE); excluded=false; }
+                log(L"glass parked: released 10 s after the last closing, rebuilt at the next showing");
+                closed_at=0;
             }
             if(!shown || !glass || !source || !opening_glass) { Sleep(8); continue; }
             bool changed=false;

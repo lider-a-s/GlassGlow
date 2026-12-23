@@ -270,6 +270,11 @@ Baked main(float4 position : SV_Position)
 
     const int profile = int(Section.z + 0.5);
     const float2 outward = boxNormal(local, halfSize, radius);
+    // A hover drop is a circle (a round taskbar slot, radius = half its size). It gets its own
+    // polish — a crisper rim, a top gloss and a clearer interior — while the capsule highlights
+    // keep the site's treatment unchanged (2026-12-22).
+    const float e = min(halfSize.x, halfSize.y);
+    const float drop = (abs(halfSize.x - halfSize.y) <= 0.75 && radius >= e - 0.75 && e * 2.0 <= 96.0) ? 1.0 : 0.0;
     const float bevel = min(9.0 + Material.y * 0.32, min(halfSize.x, halfSize.y) * 0.7);
     float edge = 1.0 - saturate(-dist / max(bevel, 1.0));
     float slope = pow(edge, 1.7) * 2.8;
@@ -346,12 +351,19 @@ Baked main(float4 position : SV_Position)
     const float2 lightDirection = lerp(float2(-0.65, -0.8), toLight, Surface.z);
     const float directional = 0.4 + 0.6 * max(dot(outward, lightDirection / max(length(lightDirection), 0.001)), 0.0);
     // The pointer hotspot (site: hover) is added per frame from the stored rim.
-    const float add = (fresnel * 0.22 + sheen * 0.12 + rim * directional * 0.24) * Surface.x;
-    const float darken = edge * (1.0 - directional) * 0.065;
-    const float aa = 0.75 / dpr;
+    // Drop polish: a thin bright rim just inside the silhouette (with the light side stronger),
+    // and a soft gloss blob above the centre, so the shape reads as a curved water drop.
+    const float rimTight = exp(-abs(dist + 1.1) * 2.6);
+    const float2 n = local / max(halfSize, float2(0.001, 0.001));
+    const float gloss = exp(-(pow(n.x * 0.82, 2.0) + pow((n.y + 0.40) * 1.10, 2.0)) * 3.4);
+    const float rimSide = 0.62 + 0.38 * max(dot(outward, float2(-0.6, -0.8)), 0.0);
+    const float add = (fresnel * 0.22 + sheen * 0.12 + rim * directional * 0.24) * Surface.x
+        + drop * (rimTight * rimSide * 0.34 + gloss * 0.45) * Surface.x;
+    const float darken = edge * (1.0 - directional) * 0.065 * (1.0 - 0.6 * drop);
+    const float aa = (0.5 + 0.25 * (1.0 - drop)) / dpr;
     const float coverage = 1.0 - smoothstep(-aa, aa, dist);
     output.redGreen = float4(red, green);
-    output.blueCover = float4(blue, coverage, 0.0);
+    output.blueCover = float4(blue, coverage, drop);
     output.lighting = float4(add, darken, rim, float(index));
     return output;
 }

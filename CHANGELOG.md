@@ -128,7 +128,7 @@ and a real sign-in and a Modern Standby sleep on its author's PC.
 
 ### Added
 
-- The tray panel, `lg_panel.exe`: an icon in the notification area (a glass tile for classic corners, a bead for
+- The tray panel, `GlassGlow.exe`: an icon in the notification area (a glass tile for classic corners, a bead for
   round ones; on, starting, paused or off, and attention) with a menu for pause and resume, profiles, the backdrop
   and the logs, and a settings window with pages for the status, the surfaces and profiles, the look (each style
   key with its range), the DWM part, and about. The window is system XAML in a process of its own, made only while

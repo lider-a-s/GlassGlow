@@ -37,10 +37,9 @@ function Invoke-Build([string]$script, [string[]]$arguments, [string]$pattern) {
 'building (several minutes)...'
 $taskbar = Invoke-Build 'mods\liquid-glass-taskbar\runtime\build.ps1' (@('-Flyouts', '-NoDebugLayer') + $compilerArgs) '^BUILD PASS: (.+)$'
 $shell = Invoke-Build 'mods\liquid-glass-start-menu\runtime\build.ps1' (@('-RuntimeBuild', $taskbar) + $compilerArgs) '^BUILD PASS: (.+)$'
-$dwm = Invoke-Build 'mods\liquid-glass-dwm\adapter\build.ps1' $compilerArgs '^([A-Za-z]:\\.+\\out\\m6\\build\\[^\\]+)$'
 $panel = Invoke-Build 'mods\liquid-glass-panel\build.ps1' $compilerArgs '^BUILD PASS: (.+)$'
 $built = @{}
-foreach ($d in $taskbar, $shell, $dwm, $panel) { foreach ($f in Get-ChildItem -LiteralPath $d -File | Where-Object Extension -in '.exe', '.dll') { $built[$f.Name] = $f.FullName } }
+foreach ($d in $taskbar, $shell, $panel) { foreach ($f in Get-ChildItem -LiteralPath $d -File | Where-Object Extension -in '.exe', '.dll') { $built[$f.Name] = $f.FullName } }
 $failed = @()
 foreach ($entry in @($m.files | Where-Object { $_.path -match '\.(exe|dll)$' })) {
     $name = Split-Path -Leaf $entry.path

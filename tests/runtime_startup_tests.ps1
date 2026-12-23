@@ -46,6 +46,7 @@ Set-Content -LiteralPath (Join-Path $build 'taskbar_runtime.dll') 'dll v1'; Set-
 $sandRuntime=Join-Path $root 'mods/liquid-glass-taskbar/runtime'; $sandDwm=Join-Path $root 'mods/liquid-glass-dwm/adapter'
 New-Item -ItemType Directory -Path $sandRuntime,$sandDwm | Out-Null
 Copy-Item -LiteralPath $script -Destination $sandRuntime
+Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $script) 'state_migration.ps1') -Destination $sandRuntime -ErrorAction SilentlyContinue
 Set-Content -LiteralPath (Join-Path $sandDwm 'dwm_startup.ps1') -Value @(
     'param([string]$Action=''status'',[Parameter(ValueFromRemainingArguments)]$Rest)',
     'if($Action -eq ''status''){ ''task: not installed''; ''switch: (test stub)''; return }',
@@ -53,7 +54,7 @@ Set-Content -LiteralPath (Join-Path $sandDwm 'dwm_startup.ps1') -Value @(
 $realScript=$script; $script=Join-Path $sandRuntime 'startup.ps1'
 $common=@{StartupDirectory=$startup;StateDirectory=$state;ProgramsDirectory=$programs}   # never the real Start menu
 $consent=@{ExclusiveDiagnosticsOwner=$true;AllowWholeTaskbarCaptureExclusion=$true;AllowNativeBackgroundReplacement=$true}
-$link=Join-Path $startup 'Liquid Glass Taskbar.lnk'
+$link=Join-Path $startup '玻光 GlassGlow 任务栏.lnk'
 try {
     $text=Get-Content -Raw -LiteralPath $realScript
     foreach($word in 'schtasks','Register-ScheduledTask','New-Service','sc.exe','CurrentVersion\Run','HKCU:','HKLM:','Set-ItemProperty','New-ItemProperty'){
@@ -145,9 +146,9 @@ try {
     # The tray panel (0.2.1, S7): in the consent with its hash, a Start menu entry, started by launch while it matches.
     Set-Content -LiteralPath (Join-Path $build 'taskbar_runtime.dll') 'dll v1'
     $panelDir=Join-Path $root 'panel'; New-Item -ItemType Directory -Path $panelDir | Out-Null
-    $panelExe=Join-Path $panelDir 'lg_panel.exe'; Set-Content -LiteralPath $panelExe 'panel v1'
-    $menu=Join-Path $programs 'Liquid Glass.lnk'
-    foreach($bad in 'lg_panel.exe',(Join-Path $panelDir 'missing.exe')){
+    $panelExe=Join-Path $panelDir 'GlassGlow.exe'; Set-Content -LiteralPath $panelExe 'panel v1'
+    $menu=Join-Path $programs '玻光 GlassGlow.lnk'
+    foreach($bad in 'GlassGlow.exe',(Join-Path $panelDir 'missing.exe')){
         $threw=$false; try{ & $script -Action install -RuntimeDirectory $build @common @consent -PanelPath $bad | Out-Null }catch{ $threw=$_.Exception.Message -like 'PanelPath must be*' }
         Check ($threw -and !(Test-Path -LiteralPath $menu)) "install refuses the panel path $bad"
     }
@@ -175,3 +176,4 @@ try {
     & $script -Action remove @common | Out-Null
 } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
 "PASS runtime_startup checks=$script:checks native_connections=0 real_startup_folder_touched=0"
+

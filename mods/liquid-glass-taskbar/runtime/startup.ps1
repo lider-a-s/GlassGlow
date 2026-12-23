@@ -5,8 +5,8 @@
 # the build. -Action remove deletes both. No service, scheduled task or registry entry.
 # 0.2.1 (2026-12-10, the tray panel's P4): -Action disable removes the shortcut and keeps the consent, so that -Action
 # enable makes it again from that consent, with nothing new asked (the build must still match it).
-# 0.2.1 (S7): -PanelPath <lg_panel.exe> puts the tray panel in the consent (its path and SHA-256) and makes a Start menu
-# entry "Liquid Glass" for it. At sign-in launch starts the panel (lg_panel.exe --sign-in) before the keeper, only while
+# 0.2.1 (S7): -PanelPath <GlassGlow.exe> puts the tray panel in the consent (its path and SHA-256) and makes a Start menu
+# entry "Liquid Glass" for it. At sign-in launch starts the panel (GlassGlow.exe --sign-in) before the keeper, only while
 # its hash still matches: a changed panel is not run. remove deletes the Start menu entry too. A consent without the
 # panel (0.2.0) launches as before.
 [CmdletBinding()]
@@ -18,7 +18,7 @@ param(
     # 0.2.1: the tray panel, and the Start menu folder its entry goes to (tests pass their own).
     [string]$PanelPath,
     [string]$ProgramsDirectory=[Environment]::GetFolderPath('Programs'),
-    [string]$StateDirectory=(Join-Path $env:LOCALAPPDATA 'LiquidGlass/always-on'),
+    [string]$StateDirectory=(Join-Path $env:LOCALAPPDATA 'GlassGlow/always-on'),
     # Seconds to wait at sign-in for the taskbar, and then for it to settle.
     [ValidateRange(10,600)][int]$TaskbarWaitSeconds=120,
     [ValidateRange(0,120)][int]$SettleSeconds=15,
@@ -47,6 +47,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'state_migration.ps1')
 $StateDirectory=[IO.Path]::GetFullPath($StateDirectory)
 $consentPath=Join-Path $StateDirectory 'consent.json'
 $shortcutPath=Join-Path $StartupDirectory '玻光 GlassGlow 任务栏.lnk'
@@ -72,7 +73,7 @@ if($PSVersionTable.PSEdition -ne 'Core'){
     foreach($candidate in @($standard,$FallbackPwsh)){ if(!$pwsh -and $candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)){ $pwsh=@($candidate) } }
     if(!$pwsh){
         [IO.Directory]::CreateDirectory($StateDirectory) | Out-Null
-        [IO.File]::AppendAllText($logPath,"$([DateTime]::UtcNow.ToString('o')) launch refused: PowerShell 7 (pwsh.exe) is not on PATH, at $standard or at the install's $(if($FallbackPwsh){$FallbackPwsh}else{'(none named)'})$([Environment]::NewLine)",(New-Object Text.UTF8Encoding $false))
+        try { [IO.File]::AppendAllText($logPath,"$([DateTime]::UtcNow.ToString('o')) launch refused: PowerShell 7 (pwsh.exe) is not on PATH, at $standard or at the install's $(if($FallbackPwsh){$FallbackPwsh}else{'(none named)'})$([Environment]::NewLine)",(New-Object Text.UTF8Encoding $false)) } catch {}
         exit 1
     }
     # A quoted path that ends in \ would end its own quoting on the way to pwsh.
@@ -91,9 +92,22 @@ function Invoke-LgDwmElevated([string[]]$arguments) {
 }
 
 function Write-LgStartupLog([string]$text) {
-    [IO.Directory]::CreateDirectory($StateDirectory) | Out-Null
-    if((Test-Path -LiteralPath $logPath) -and (Get-Item -LiteralPath $logPath).Length -gt 65536){[IO.File]::Move($logPath,"$logPath.old",$true)}
-    [IO.File]::AppendAllText($logPath,"$([DateTime]::UtcNow.ToString('o')) $text$([Environment]::NewLine)",[Text.UTF8Encoding]::new($false))
+    # A log that cannot be written never fails an action (2026-12-23: an administrator-created log refused a normal
+    # panel's start and the resume stopped on "Access denied"). Skip the line and carry on.
+    try {
+        [IO.Directory]::CreateDirectory($StateDirectory) | Out-Null
+        if((Test-Path -LiteralPath $logPath) -and (Get-Item -LiteralPath $logPath).Length -gt 65536){[IO.File]::Move($logPath,"$logPath.old",$true)}
+        [IO.File]::AppendAllText($logPath,"$([DateTime]::UtcNow.ToString('o')) $text$([Environment]::NewLine)",[Text.UTF8Encoding]::new($false))
+    } catch {}
+}
+# Same-user write access for the place the keeper and the panel share (2026-12-23): files an administrator process
+# creates must stay writable by the user's own panel (state, logs, stop request). Best effort: a failure is not fatal.
+function Grant-LgStateAccess([string]$directory) {
+    try {
+        if(!(Test-Path -LiteralPath $directory)){ return }
+        $user=[Security.Principal.WindowsIdentity]::GetCurrent().Name
+        & "$env:SystemRoot\System32\icacls.exe" $directory /grant "${user}:(OI)(CI)M" /T /Q | Out-Null
+    } catch {}
 }
 # A VM test build that skips the Windows pins (build.ps1 -AdmissionProbe) is never installed or launched.
 function Assert-LgNotProbe([string]$directory) {
@@ -162,7 +176,8 @@ if($Action -eq 'status'){
             "panel: $($consent.panel_path); $(if(Get-LgConsentPanel $consent){'matches'}else{'changed or missing: not started at sign-in'}); Start menu entry $(if(Test-Path -LiteralPath $menuPath){'present'}else{'absent'})"
         } else { 'panel: not included' }
     }
-    'DWM fake glass:'; & $dwmStartup -Action status | ForEach-Object { "  $_" }
+    if(Test-Path -LiteralPath $dwmStartup) { 'DWM fake glass:'; & $dwmStartup -Action status | ForEach-Object { "  $_" } }
+    else { 'DWM fake glass: not included in this release (2026-12-23)' }
     return
 }
 # One lock for launch's starts and remove's deletions (2026-12-18). A sign-in launch reads the consent, then waits for the
@@ -186,7 +201,8 @@ function Get-LgConsentText { if(Test-Path -LiteralPath $consentPath){ [IO.File]:
 function Remove-LgStartup {
     $removed=@()
     try {
-        $status=& $dwmStartup -Action status | Select-Object -First 1
+        $status='task: not installed'
+        try { if($dwmStartup){ $status=& $dwmStartup -Action status | Select-Object -First 1 } } catch { $status='task: not installed' }
         if($status -ne 'task: not installed'){
             $code=Invoke-LgDwmElevated @('-Action','remove')
             if($code -ne 0){throw "DWM removal failed (exit $code)"}
@@ -197,14 +213,23 @@ function Remove-LgStartup {
         try { Write-LgStartupLog $message } finally { throw $message }
     }
     $removed+=@(Invoke-LgStartupLocked -Seconds 120 -AnywayAfter {
-        foreach($p in @($shortcutPath,$legacyShortcutPath)){ if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p; 'shortcut'} }
-        foreach($p in @($menuPath,$legacyMenuPath)){ if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p; 'Start menu entry'} }
+        $shortcutPaths=@($shortcutPath)
+        $legacy1=Get-Variable -Name legacyShortcutPath -ValueOnly -ErrorAction SilentlyContinue
+        if($legacy1){ $shortcutPaths+=$legacy1 }
+        foreach($p in $shortcutPaths){ if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p; 'shortcut'} }
+        $menuPaths=@($menuPath)
+        $legacy2=Get-Variable -Name legacyMenuPath -ValueOnly -ErrorAction SilentlyContinue
+        if($legacy2){ $menuPaths+=$legacy2 }
+        foreach($p in $menuPaths){ if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p; 'Start menu entry'} }
         if(Test-Path -LiteralPath $consentPath){Remove-Item -LiteralPath $consentPath; 'consent'}
     } | Where-Object { $_ })
     Write-LgStartupLog "removed: $(if($removed){$removed -join ', '}else{'nothing'})"
     "startup: removed $(if($removed){$removed -join ' and '}else{'nothing (none present)'}). A keeper that is running now keeps running; stop it with always_on.ps1 -Action stop."
 }
 if($Action -eq 'remove'){
+    # The keeper's task (2026-12-23): a removal leaves nothing that could start the glass behind the user's back.
+    try { Unregister-ScheduledTask -TaskName 'GlassGlowKeeper' -Confirm:$false -ErrorAction Stop; Write-LgStartupLog 'keeper task: GlassGlowKeeper removed' }
+    catch { try { Write-LgStartupLog "keeper task: nothing to remove or not removed: $($_.Exception.Message)" } catch {} }
     try { Remove-LgStartup } catch { Write-Warning $_.Exception.Message; exit 1 }
     return
 }
@@ -282,7 +307,7 @@ if($Action -eq 'install'){
         $consent.shell_jumplists=[bool]$AllowJumpLists
     }
     if($PanelPath){
-        if(![IO.Path]::IsPathFullyQualified($PanelPath) -or $PanelPath.Contains('"') -or !(Test-Path -LiteralPath $PanelPath -PathType Leaf)){throw 'PanelPath must be the absolute path of lg_panel.exe'}
+        if(![IO.Path]::IsPathFullyQualified($PanelPath) -or $PanelPath.Contains('"') -or !(Test-Path -LiteralPath $PanelPath -PathType Leaf)){throw 'PanelPath must be the absolute path of GlassGlow.exe'}
         $consent.panel_path=[IO.Path]::GetFullPath($PanelPath); $consent.panel_sha256=Get-LgPanelHash $PanelPath
     }
     if($DwmDirectory -and !$AllowDwmFakeGlass){throw 'The DWM fake glass needs its consent switch: -AllowDwmFakeGlass (an adapter loaded into DWM at each sign-in by a task with highest privileges)'}
@@ -295,8 +320,12 @@ if($Action -eq 'install'){
     }
     $temporary=$consentPath+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
     [IO.File]::WriteAllText($temporary,($consent | ConvertTo-Json),[Text.UTF8Encoding]::new($false)); [IO.File]::Move($temporary,$consentPath,$true)
+    Grant-LgStateAccess $StateDirectory
     New-LgStartupShortcut
     if($PanelPath){ New-LgMenuShortcut $consent.panel_path }
+    # The keeper's task is not registered here (2026-12-23): install only saves the consent. The tray panel creates the
+    # task with its one administrator prompt on the first "on" and starts it with no prompt afterwards; -Action remove
+    # still removes it.
     Write-LgStartupLog "installed for $($consent.runtime_directory)$(if($PanelPath){" with the panel $($consent.panel_path)"})"
     "startup: installed. At the next sign-in the keeper starts with build $($consent.runtime_directory) at $FramesPerSecond fps."
     if($ShellGlassDirectory){"Then the shell glass for Start$(if($AllowShellFlyouts){', Search, Notification Center and Quick Settings'}else{' and Search'})$(if($AllowShellBanners){', notification banners'})$(if($AllowJumpLists){', taskbar jump lists'}) starts with build $($consent.shell_glass_directory)."}
@@ -349,12 +378,13 @@ try {
         $true
     }
     if(!$started){ return }
+    Grant-LgStateAccess $StateDirectory
     if($consent.PSObject.Properties.Name -contains 'shell_glass' -and $consent.shell_glass){
         if(!$withShell){ Write-LgStartupLog 'shell glass refused: its build changed or is missing since consent was given; run install again' }
         else {
             # The supervisor follows the keeper: wait until the keeper has written its state.
-            for($i=0;$i -lt 30 -and !(Test-Path -LiteralPath (Join-Path $StateDirectory 'state.json'));++$i){ Start-Sleep -Seconds 1 }
-            Start-Sleep -Seconds 3
+            for($i=0;$i -lt 30 -and !(Test-Path -LiteralPath (Join-Path $StateDirectory 'state.json'));++$i){ Start-Sleep -Milliseconds 250 }
+            Start-Sleep -Seconds 1
             Invoke-LgStartupLocked {
                 if((Get-LgConsentText) -ne $consentText){ Write-LgStartupLog 'shell glass not started: the consent was removed or changed while launch waited'; return }
                 $shellOutput=& $shellGlass -Action start -Directory $consent.shell_glass_directory -StateDirectory $StateDirectory -AllowShellGlass -AllowShellFlyouts:(Test-LgFlyoutConsent $consent) -AllowShellBanners:(Test-LgBannerConsent $consent) -AllowJumpLists:(Test-LgJumpListConsent $consent) 2>&1

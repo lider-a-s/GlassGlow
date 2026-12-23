@@ -74,16 +74,20 @@ float4 main(float4 position : SV_Position) : SV_Target
     float alpha = Stage.x < 0.5 ? 0.0 : under.a;
     if (coverage > 0.0)
     {
-        const float spread = Params.y;
+        // A drop (circle, see the bake) keeps the scene crisper and the glass clearer than the
+        // capsule highlights: less blur, less tint, a touch more light through it (2026-12-22).
+        const float drop = bc.w;
+        const float spread = Params.y * (1.0 - 0.55 * drop);
         float3 transmitted = softened(rg.zw, spread);
         if (any(rg.xy != rg.zw)) transmitted.r = softened(rg.xy, spread).r;
         if (any(bc.xy != rg.zw)) transmitted.b = softened(bc.xy, spread).b;
-        float3 color = lerp(transmitted, TintColor.rgb, TintColor.a);
+        float3 color = lerp(transmitted, TintColor.rgb, TintColor.a * (1.0 - 0.42 * drop));
+        if (drop > 0.0) color *= 1.0 + 0.035 * drop;
         // A button asking for attention (a flashed window not yet activated): tinted glass in
         // Windows' attention colour, in place of the plain highlight of the focused application.
         color = lerp(color, AttentionColor.rgb, AttentionColor.a * Attention[index >> 2][index & 3]);
         // Site hover hotspot: exp(-|light - p|^2 / 9500) * hover * (0.075 + rim * 0.18).
-        const float hover = Hover[index >> 2][index & 3];
+        const float hover = Hover[index >> 2][index & 3] * (1.0 - 0.5 * drop);
         const float2 p = position.xy / Params.x;
         const float2 toPointer = Stage.yz - p;
         const float hotspot = exp(-dot(toPointer, toPointer) / 9500.0) * hover;

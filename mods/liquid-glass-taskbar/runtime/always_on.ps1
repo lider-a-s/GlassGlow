@@ -10,13 +10,15 @@ param(
     [ValidateSet('start','run','status','stop')][string]$Action='status',
     [string]$RuntimeDirectory,
     [ValidateSet(30,60,120,144,240)][int]$FramesPerSecond=60,
-    [string]$StateDirectory=(Join-Path $env:LOCALAPPDATA 'LiquidGlass/always-on'),
-    # Delay before each new session while sessions keep ending early; after the last one the keeper stops.
-    [ValidateCount(1,12)][ValidateRange(1,3600)][int[]]$RetryDelaySeconds=@(5,15,60,300,900),
+    [string]$StateDirectory=(Join-Path $env:LOCALAPPDATA 'GlassGlow/always-on'),
+    # Delay before each new session while sessions keep ending early; after the last one the keeper
+    # stops and the taskbar stays native (2026-12-22: bounded to three backoffs, so an injection the
+    # host refuses cannot loop forever).
+    [ValidateCount(1,12)][ValidateRange(1,3600)][int[]]$RetryDelaySeconds=@(5,15,60),
     # A session that lasted this long counts as healthy and puts the delay back to the first one.
     [ValidateRange(5,86400)][int]$HealthySeconds=600,
     # Evidence folders of the keeper's own sessions that are kept; older ones are deleted.
-    [ValidateRange(1,1000)][int]$KeepEvidence=20,
+    [ValidateRange(1,1000)][int]$KeepEvidence=5,
     # log.txt is moved to log.old.txt (replacing it) when it passes this size.
     [ValidateRange(4096,104857600)][int]$MaxLogBytes=262144,
     [switch]$ExclusiveDiagnosticsOwner,
@@ -25,6 +27,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'state_migration.ps1')
 . (Join-Path $PSScriptRoot 'always_on_policy.ps1')
 $StateDirectory=[IO.Path]::GetFullPath($StateDirectory)
 $statePath=Join-Path $StateDirectory 'state.json'; $sessionPath=Join-Path $StateDirectory 'session.json'
@@ -75,9 +78,15 @@ if($Action -eq 'stop'){
     $sent=@{}; $clock=[Diagnostics.Stopwatch]::StartNew()
     while(!$keeper.WaitForExit(500)){
         Send-LgSessionStop $state $sent
-        if($clock.Elapsed.TotalSeconds -gt 45){throw 'The keeper did not stop within 45 seconds; the stop request stays in place'}
+        if($clock.Elapsed.TotalSeconds -gt 75){throw 'The keeper did not stop within 75 seconds; the stop request stays in place'}
     }
     $after=Read-LgKeeperState
+    # The shell glass follows the keeper, but its supervisor can outlive it: stop it here so "off" leaves no host
+    # behind (2026-12-23). Best effort: a refused stop is written down, not thrown.
+    try {
+        $shell=Join-Path $PSScriptRoot '../../liquid-glass-start-menu/runtime/shell_glass.ps1'
+        if(Test-Path -LiteralPath $shell){ & pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $shell -Action stop -StateDirectory $StateDirectory 2>&1 | Out-Null }
+    } catch { try { Write-LgKeeper 'stopped' "the shell glass stop failed: $($_.Exception.Message)" } catch {} }
     if($after -and $after.phase -eq 'stopped'){"always-on: stopped ($($after.last_reason)); the taskbar is native"}
     else{"always-on: the keeper exited in phase $(if($after){$after.phase}else{'unknown'}); last: $(if($after){$after.last_reason})"}
     return
@@ -125,7 +134,17 @@ function Write-LgKeeper([string]$phase,[string]$reason) {
         catch [IO.IOException],[UnauthorizedAccessException] { if($try -ge 20){ Remove-Item -LiteralPath $temporary -ErrorAction SilentlyContinue; throw }; Start-Sleep -Milliseconds 50 }
     }
     if((Test-Path -LiteralPath $logPath) -and (Get-Item -LiteralPath $logPath).Length -gt $MaxLogBytes){[IO.File]::Move($logPath,(Join-Path $StateDirectory 'log.old.txt'),$true)}
-    [IO.File]::AppendAllText($logPath,"$($record.updated) $phase sessions=$($record.sessions) early_ends=$($record.early_ends) $reason$([Environment]::NewLine)",[Text.UTF8Encoding]::new($false))
+    # A log that cannot be written never fails the keeper (2026-12-23, the same rule as startup.ps1).
+    try { [IO.File]::AppendAllText($logPath,"$($record.updated) $phase sessions=$($record.sessions) early_ends=$($record.early_ends) $reason$([Environment]::NewLine)",[Text.UTF8Encoding]::new($false)) } catch {}
+}
+# The state directory is shared with the user's own panel (2026-12-23): a file this administrator keeper created must
+# stay writable by a normal panel, or pause and the panel's own state reads fail. Best effort.
+function Grant-LgStateAccess([string]$directory) {
+    try {
+        if(!(Test-Path -LiteralPath $directory)){ return }
+        $user=[Security.Principal.WindowsIdentity]::GetCurrent().Name
+        & "$env:SystemRoot\System32\icacls.exe" $directory /grant "${user}:(OI)(CI)M" /T /Q | Out-Null
+    } catch {}
 }
 # Sleeps in one-second steps so that a stop request ends the wait.
 function Wait-LgKeeper([int]$seconds) {
@@ -134,6 +153,7 @@ function Wait-LgKeeper([int]$seconds) {
 }
 try {
     Remove-Item -LiteralPath $stopPath -ErrorAction SilentlyContinue
+    Grant-LgStateAccess $StateDirectory
     Write-LgKeeper 'starting' "build $RuntimeDirectory"
     while($true){
         ++$record.sessions
@@ -170,10 +190,10 @@ try {
         $end=Get-LgAlwaysOnEnd -StopRequested (Test-Path -LiteralPath $stopPath) -Failure $failure -Output ($output -join "`n")
         if($end.stop){ Write-LgKeeper 'stopped' "$($end.reason) after $([int]$lived) s"; break }
         # A session the runtime let go of while its host was paused (sleep) is counted as healthy: sleeps are not early ends.
-        $next=Get-LgAlwaysOnRetry -EarlyEnds $record.early_ends -LivedSeconds $(if($end.paused){[math]::Max($lived,$HealthySeconds)}else{$lived}) -HealthySeconds $HealthySeconds -Delays $RetryDelaySeconds
+        $next=Get-LgAlwaysOnRetry -EarlyEnds $record.early_ends -LivedSeconds $(if($end.paused){[math]::Max($lived,$HealthySeconds)}else{$lived}) -HealthySeconds $HealthySeconds -Delays $RetryDelaySeconds -RebindFault ($end.reason -like 'rebind after a fault*')
         $record.early_ends=$next.early_ends
         if($next.give_up){
-            Write-LgKeeper 'native' "gave up after $($record.early_ends) sessions in a row ended early; last: $($end.reason) after $([int]$lived) s. The taskbar stays native until always-on is started again."
+            Write-LgKeeper 'native' "injection could not be established: $($record.early_ends) sessions in a row ended early after $([int]$lived) s; last: $($end.reason). The glass was restored to the native taskbar and is not retried until always-on is started again."
             break
         }
         Write-LgKeeper 'waiting' "$($end.reason) after $([int]$lived) s; next session in $($next.delay) s"

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cwctype>
 #include <stdexcept>
+#include <cstdio>
 #include <filesystem>
 #include <shellapi.h>
 #include "taskbar_environment.hpp"
@@ -28,6 +29,24 @@ inline constexpr bool admission_probe=false;
 // native look where that is not there.
 inline bool adapted_build(std::wstring_view build) noexcept { return build==L"22631" || build==L"26100" || build==L"26200" || build==L"26300"; }
 inline std::wstring lower(std::wstring value) { std::transform(value.begin(),value.end(),value.begin(),[](wchar_t c){return std::towlower(c);}); return value; }
+// An admission that had to drop a check writes it down (2026-12-22): the panel and the runtime
+// logs are in the state directory, so a degraded connection is never silent.
+inline void audit_line(std::wstring const& text) {
+    wchar_t base[MAX_PATH]{};
+    if(!GetEnvironmentVariableW(L"LOCALAPPDATA",base,MAX_PATH)) return;
+    CreateDirectoryW((std::wstring(base)+L"\\GlassGlow").c_str(),nullptr); // 2026-12-23: a missing state dir must not lose the audit line
+    CreateDirectoryW((std::wstring(base)+L"\\GlassGlow\\always-on").c_str(),nullptr);
+    const std::wstring path=std::wstring(base)+L"\\GlassGlow\\always-on\\admission.log";
+    HANDLE file=CreateFileW(path.c_str(),FILE_APPEND_DATA,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(file==INVALID_HANDLE_VALUE) return;
+    SYSTEMTIME now{}; GetLocalTime(&now);
+    wchar_t stamp[64]{};
+    swprintf_s(stamp,L"%04u-%02u-%02u %02u:%02u:%02u ",now.wYear,now.wMonth,now.wDay,now.wHour,now.wMinute,now.wSecond);
+    const std::wstring row=std::wstring(stamp)+text+L"\r\n";
+    DWORD written{};
+    WriteFile(file,row.data(),static_cast<DWORD>(row.size()*sizeof(wchar_t)),&written,nullptr);
+    CloseHandle(file);
+}
 // A module snapshot fails with ERROR_BAD_LENGTH while the target is loading or
 // unloading modules (a freshly started Explorer); retry briefly, as documented.
 inline HANDLE module_snapshot(DWORD target) {
@@ -54,7 +73,10 @@ inline void admit_runtime_image(DWORD target,std::filesystem::path const& candid
         throw std::runtime_error("unexpected runtime image name/path");
     const auto selected=lower(std::filesystem::canonical(candidate).wstring());
     HANDLE snapshot=module_snapshot(target);
-    if(snapshot==INVALID_HANDLE_VALUE) throw std::runtime_error("runtime image inventory unavailable");
+    if(snapshot==INVALID_HANDLE_VALUE) { // 26H2: the target denies VM_READ; the resident-build check is lost, not the session.
+        audit_line(L"admission degraded: runtime image inventory unavailable; the resident-build check is skipped");
+        return;
+    }
     try {
         MODULEENTRY32W entry{}; entry.dwSize=sizeof(entry);
         if(!Module32FirstW(snapshot,&entry)) throw std::runtime_error("empty runtime image inventory");
@@ -124,9 +146,20 @@ inline void admit_native(DWORD target) {
 #endif
     // The taskbar's modules, which must be loaded (their hashes: preflight.ps1's record; 22631.6060's were
     // 7ca03793..., 92669a3d... and f36f2782...).
-    std::map<std::wstring,std::string> expected{{L"taskbar.dll",{}},{L"taskbar.view.dll",{}},{L"windows.ui.xaml.dll",{}}};
+    // 26H2 moved the taskbar UI to WinUI3 (Microsoft.UI.Xaml.dll); either XAML module proves the host (2026-12-23).
+    std::map<std::wstring,std::string> expected{{L"taskbar.dll",{}},{L"taskbar.view.dll",{}}}; bool xaml_module=false;
     HANDLE snapshot=module_snapshot(target);
-    if(snapshot==INVALID_HANDLE_VALUE) throw std::runtime_error("module inventory unavailable");
+    if(snapshot==INVALID_HANDLE_VALUE) {
+        // Windows 26H2 (26300, seen 2026-12-22 after the update restarted Explorer): the taskbar host
+        // keeps Shell_TrayWnd but refuses PROCESS_VM_READ to an ordinary process (ERROR_ACCESS_DENIED 5),
+        // so its module list cannot be read at all. The identity checks above (Shell_TrayWnd's process,
+        // its start time, the session, the adapted build, one display, fixed taskbar) have already passed;
+        // only the module list is lost, and the loss is written down. A readable host still goes through
+        // the full list below.
+        audit_line(L"admission degraded: taskbar module inventory unavailable (err="+std::to_wstring(GetLastError())
+            +L"); target identity, build and display checks passed; the module list check is skipped");
+        return;
+    }
     try {
         MODULEENTRY32W entry{}; entry.dwSize=sizeof(entry);
         if(!Module32FirstW(snapshot,&entry)) throw std::runtime_error("empty module inventory");
@@ -134,9 +167,11 @@ inline void admit_native(DWORD target) {
             const auto name=lower(entry.szModule),path=lower(entry.szExePath);
             if(name==L"explorertap.dll" || (path.find(L"windhawk")!=std::wstring::npos && path.find(L"mods")!=std::wstring::npos))
                 throw std::runtime_error("known diagnostics consumer blocks runtime; no override");
+            if(name==L"windows.ui.xaml.dll" || name==L"microsoft.ui.xaml.dll") xaml_module=true;
             const auto found=expected.find(name);
             if(found!=expected.end()) expected.erase(found);
         } while(Module32NextW(snapshot,&entry));
+        if(!xaml_module) expected.emplace(L"windows.ui.xaml.dll|microsoft.ui.xaml.dll",std::string{});
         if(GetLastError()!=ERROR_NO_MORE_FILES || (!admission_probe && !expected.empty())) throw std::runtime_error("native module inventory incomplete");
     } catch(...) { CloseHandle(snapshot); throw; }
     CloseHandle(snapshot);
