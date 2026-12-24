@@ -1,4 +1,4 @@
-# The tray panel (0.2.1-preview.1, docs/tray-panel-plan-2026-12-10.md): builds GlassGlow.exe into out/verify/panel/<stamp>
+# The tray panel (0.2.1-preview.1): builds GlassGlow.exe into out/verify/panel/<stamp>
 # with build.json. The manifest (maxversiontested 1903, per-monitor DPI v2, common controls 6) is embedded through a .res
 # file written here, which lld links as it is (no resource compiler ships with the toolchain; S2). The panel reads the
 # taskbar runtime's control channel, so it is built from the same source as the runtime it ships with.

@@ -15,15 +15,6 @@ Test only: `--fault-test host` makes the host fail at its second opening, and `-
 makes the TAP's thread fail at the second opening after the first connection (M4 S5: a Quick
 Settings fault leaves Notification Center, Start and Search running).
 
-Design and checks:
-- docs/m3-start-and-search-plan-2026-11-20.md (plan);
-- S1 to S7: docs/m3-s1-attach-2026-11-20.md, m3-s2-boundary-2026-11-20.md,
-  m3-s3-surface-2026-11-20.md, m3-s4-start-glass-2026-11-20.md,
-  m3-s5-search-glass-2026-11-21.md, m3-s6-lifecycle-2026-11-21.md, m3-s7-gate-2026-11-21.md;
-- M4: docs/m4-shell-flyouts-plan-2026-11-21.md, m4-s3-window-mode-2026-11-21.md,
-  m4-s4-notifications-glass-2026-11-21.md, m4-s5-quick-settings-2026-11-22.md,
-  m4-s7-lifecycle-2026-11-22.md.
-
 Build, after a taskbar runtime build:
 
 ```powershell

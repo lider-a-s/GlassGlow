@@ -64,12 +64,6 @@ add_test(
   COMMAND liquid_glass_d3d11_routing_tests
 )
 
-add_executable(liquid_glass_taskbar_tests taskbar_adapter_tests.cpp)
-target_link_libraries(liquid_glass_taskbar_tests PRIVATE LiquidGlass::TaskbarModel)
-set_target_properties(liquid_glass_taskbar_tests PROPERTIES CXX_EXTENSIONS OFF)
-
-add_test(NAME liquid_glass_taskbar.model COMMAND liquid_glass_taskbar_tests)
-
 add_executable(liquid_glass_runtime_ui_activation runtime_ui_activation_tests.cpp)
 target_compile_features(liquid_glass_runtime_ui_activation PRIVATE cxx_std_20)
 add_test(NAME liquid_glass_taskbar.ui_activation COMMAND liquid_glass_runtime_ui_activation)

@@ -23,14 +23,11 @@ and 10 Explorer restarts.
 
 The M2 source stage includes:
 
-- five independent adapter definitions and one consolidated settings policy;
 - an exact Windows 11 23H2 build 22631.6060 module/symbol profile;
 - fail-closed activation and reverse-order rollback;
 - a bounded/coalescing lifecycle queue with explicit resync;
 - fixed-capsule layout, DPI-aware minimal content shifts, time-based elastic
-  response, inertial highlight, and icon optical coupling; and
-- `liquid-glass-taskbar-probe.wh.cpp`, which validates identity and enumerates
-  symbols but contains no Hook installation.
+  response, inertial highlight, and icon optical coupling.
 
 The intended host attachment is a shared D3D surface inserted behind native
 foreground content inside the XAML/Windows.UI.Composition visual tree. It is

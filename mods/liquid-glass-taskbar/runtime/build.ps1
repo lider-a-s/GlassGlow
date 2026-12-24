@@ -72,7 +72,7 @@ if($ItemCacheTest) {
     if($ProductionItemProbe){$candidateFlags+='-DLG_RUNTIME_PRODUCTION_ITEM_PROBE'}
     if($DeviceCensusTest){$candidateFlags+='-DLG_RUNTIME_DEVICE_CENSUS_TEST'}
     $candidateDll=Join-Path $candidate 'owned_runtime.dll'
-    & $candidateCompiler @candidateFlags -shared (Join-Path $PSScriptRoot 'runtime_diagnostics.cpp') (Join-Path $PSScriptRoot 'exports.def') @candidateSources @candidateObjects -o $candidateDll -ld3d11 -ldxgi -ldcomp -ldwmapi -lcomctl32 -lkernel32 -lwindowsapp -lole32 -loleaut32 -luuid -luser32 -lshell32 -lwtsapi32 2>&1|Tee-Object -FilePath (Join-Path $candidate 'compile.log')
+    & $candidateCompiler @candidateFlags -shared (Join-Path $PSScriptRoot 'runtime_diagnostics.cpp') (Join-Path $PSScriptRoot 'exports.def') @candidateSources @candidateObjects -o $candidateDll -ld3d11 -ldxgi -ldcomp -ldwmapi -lcomctl32 -lkernel32 -lwindowsapp -lole32 -loleaut32 -luuid -luser32 -lshell32 -lwtsapi32 -ladvapi32 2>&1|Tee-Object -FilePath (Join-Path $candidate 'compile.log')
     if($LASTEXITCODE -ne 0){throw 'Owned item cache candidate compile failed'}
     & $candidateCompiler --target=x86_64-w64-windows-gnu -std=c++23 -O2 -Wall -Wextra -Werror -static -municode (Join-Path $PSScriptRoot 'session_host.cpp') -o (Join-Path $candidate 'session_host.exe') -lole32 -luser32 -ladvapi32 -lbcrypt -lshell32 2>&1|Tee-Object -FilePath (Join-Path $candidate 'host-compile.log')
     if($LASTEXITCODE -ne 0){throw 'Candidate session host compile failed'}
@@ -173,12 +173,12 @@ if($LatestCapture){$includes+='-DLG_RUNTIME_LATEST_CAPTURE'}
 if($PendingFrame -and !$HighRefresh){$includes+='-DLG_RUNTIME_PENDING_FRAME'}
 $sources=@('src/renderer/platform/windows/d3d11_backend.cpp','src/renderer/platform/windows/d3d11_graph.cpp','src/renderer/platform/windows/embedded_shaders.cpp','src/core/material.cpp','src/renderer/surface_field.cpp','mods/liquid-glass-taskbar/src/surface_model.cpp') | ForEach-Object {Join-Path $root $_}
 if(!$CreditLive){
-    & $Compiler @common @includes -shared (Join-Path $PSScriptRoot 'runtime_diagnostics.cpp') (Join-Path $PSScriptRoot 'exports.def') @sources -o (Join-Path $output 'taskbar_runtime.dll') -ld3d11 -ldxgi -ldcomp -ldwmapi -lcomctl32 -lkernel32 -lwindowsapp -lole32 -loleaut32 -luuid -luser32 -lgdi32 -lshell32 -lwtsapi32 @ownerLibs @inputLibs
+    & $Compiler @common @includes -shared (Join-Path $PSScriptRoot 'runtime_diagnostics.cpp') (Join-Path $PSScriptRoot 'exports.def') @sources -o (Join-Path $output 'taskbar_runtime.dll') -ld3d11 -ldxgi -ldcomp -ldwmapi -lcomctl32 -lkernel32 -lwindowsapp -lole32 -loleaut32 -luuid -luser32 -lgdi32 -lshell32 -lwtsapi32 -ladvapi32 @ownerLibs @inputLibs
     if($LASTEXITCODE -ne 0){throw 'Runtime TAP build failed'}
 }
 if($OwnedTest) {
     $ownedFlags=@();if($CreditShadow){$ownedFlags+='-DLG_RUNTIME_CREDIT_SHADOW'}
-    & $Compiler @common @includes @ownedFlags -DLG_RUNTIME_OWNED_TEST -shared (Join-Path $PSScriptRoot 'runtime_diagnostics.cpp') (Join-Path $PSScriptRoot 'exports.def') @sources -o (Join-Path $output 'owned_runtime.dll') -ld3d11 -ldxgi -ldcomp -ldwmapi -lcomctl32 -lkernel32 -lwindowsapp -lole32 -loleaut32 -luuid -luser32 -lshell32 -lwtsapi32 @ownerLibs
+    & $Compiler @common @includes @ownedFlags -DLG_RUNTIME_OWNED_TEST -shared (Join-Path $PSScriptRoot 'runtime_diagnostics.cpp') (Join-Path $PSScriptRoot 'exports.def') @sources -o (Join-Path $output 'owned_runtime.dll') -ld3d11 -ldxgi -ldcomp -ldwmapi -lcomctl32 -lkernel32 -lwindowsapp -lole32 -loleaut32 -luuid -luser32 -lshell32 -lwtsapi32 -ladvapi32 @ownerLibs
     if($LASTEXITCODE -ne 0){throw 'Owned runtime TAP build failed'}
 }
 & $Compiler @common -municode (Join-Path $PSScriptRoot 'session_host.cpp') -o (Join-Path $output 'session_host.exe') -lole32 -luser32 -ladvapi32 -lbcrypt -lshell32

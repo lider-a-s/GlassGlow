@@ -295,7 +295,7 @@ class TaskbarSurface final:public lg_session::Surface {
     bool suppressed_{},closed_{},ready_{};
     bool geometry_dirty_{};
 #ifdef LG_RUNTIME_AUTO_HIDE
-    // Auto-hide slide diagnostics (DBWIN / fault_listener.ps1): log the moving taskbar rect,
+    // Auto-hide slide diagnostics (DBWIN debug output): log the moving taskbar rect,
     // presents growing during the slide, and latency to the first present of each event.
     unsigned slide_event_id_{}; bool slide_event_active_{};
     ULONGLONG slide_event_started_{},slide_event_last_change_{};

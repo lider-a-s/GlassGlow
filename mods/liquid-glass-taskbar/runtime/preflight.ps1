@@ -26,7 +26,7 @@ $validated=@{
 }
 $version=Get-ItemProperty 'HKLM:/SOFTWARE/Microsoft/Windows NT/CurrentVersion'
 $build=[string]$version.CurrentBuildNumber
-if(!$AdmissionProbe -and !$supported.ContainsKey($build)){ throw "Windows build $build is not one the glass is adapted to (22631, 26100, 26200, 26300); no diagnostic connection made." }
+if(!$AdmissionProbe -and !$supported.ContainsKey($build)){ Write-Warning "Windows build $build is not one the glass is adapted to (22631, 26100, 26200, 26300); trying anyway" }
 . (Join-Path $PSScriptRoot '../taskbar_shell.ps1')
 $shellProcess=Get-LgTaskbarShellProcess
 $originalStart=$shellProcess.StartTime

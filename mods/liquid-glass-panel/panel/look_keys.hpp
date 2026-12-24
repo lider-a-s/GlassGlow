@@ -81,7 +81,7 @@ inline const Key keys[]{
     // Task View.
     {L"backdrop_blur",Kind::toggle,Group::task_view,0,1,1,{L"0",L"1"},2,true,false,LG_LOOK_UINT(backdrop_blur)},
     {L"follow",Kind::toggle,Group::task_view,0,1,1,{L"0",L"1"},2,false,false,LG_LOOK_UINT(follow)},
-    // File Explorer windows with the DWM fake glass: which parts take its tint (bits: 1 the title rows, 2 the frosted part).
+// File Explorer windows that take the tint: which parts take it (bits: 1 the title rows, 2 the frosted part).
     {L"fake_tint",Kind::choice,Group::explorer,0,3,1,{L"0",L"1",L"2",L"3"},4,true,false,LG_LOOK_FLOAT(fake_tint)},
     // Taskbar auto-hide support (a runtime behaviour, kept across look profiles like backdrop).
     {L"auto_hide",Kind::toggle,Group::taskbar,0,1,1,{L"0",L"1"},2,false,false,LG_LOOK_UINT(auto_hide)},

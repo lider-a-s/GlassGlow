@@ -1,4 +1,4 @@
-// M5b S3 (docs/m5b-s3-menus-2026-11-24.md): glass behind the WinUI 3 menus in Explorer: the right-
+// M5b S3: glass behind the WinUI 3 menus in Explorer: the right-
 // click menus of File Explorer and of the desktop (a CommandBarFlyout: its command row and its list,
 // two windowed popups) and File Explorer's toolbar menus (a MenuFlyoutPresenter, one windowed popup).
 // They are Windows App SDK (WinUI 3) content, Microsoft.UI.Xaml, beside the taskbar's system XAML.

@@ -2,22 +2,6 @@ if(NOT DEFINED LIQUID_GLASS_SOURCE_DIR)
   message(FATAL_ERROR "LIQUID_GLASS_SOURCE_DIR is required")
 endif()
 
-set(probe "${LIQUID_GLASS_SOURCE_DIR}/mods/liquid-glass-taskbar/liquid-glass-taskbar-probe.wh.cpp")
-file(READ "${probe}" probe_source)
-
-foreach(forbidden IN ITEMS
-    "Wh_SetFunctionHook"
-    "Wh_RemoveFunctionHook"
-    "Wh_ApplyHookOperations"
-    "MH_CreateHook"
-    "MH_EnableHook"
-    "MinHook")
-  string(FIND "${probe_source}" "${forbidden}" found)
-  if(NOT found EQUAL -1)
-    message(FATAL_ERROR "Probe-only source contains forbidden hook API: ${forbidden}")
-  endif()
-endforeach()
-
 # The candidate may be imported only by the guarded experimental adapter headers.
 # Replay owns the observer; TaskbarSurface owns the opt-in actual selector.
 file(GLOB_RECURSE pacing_consumers
@@ -40,11 +24,6 @@ foreach(source IN LISTS pacing_consumers)
     message(FATAL_ERROR "Credit shadow escaped replay: ${source}")
   endif()
 endforeach()
-
-string(FIND "${probe_source}" "constexpr bool kRendererGatePassed = false;" gate)
-if(gate EQUAL -1)
-  message(FATAL_ERROR "Probe-only source must retain the hard-disabled Renderer gate")
-endif()
 
 file(GLOB_RECURSE renderer_sources
   "${LIQUID_GLASS_SOURCE_DIR}/include/*.hpp"

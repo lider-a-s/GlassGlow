@@ -108,8 +108,16 @@ inline void admit_native(DWORD target) {
         || own_session!=target_session) throw std::runtime_error("native host/session identity mismatch");
     wchar_t build[32]{}; DWORD size=sizeof(build),revision{};
     constexpr wchar_t key[]=L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
-    if(RegGetValueW(HKEY_LOCAL_MACHINE,key,L"CurrentBuildNumber",RRF_RT_REG_SZ,nullptr,build,&size)!=ERROR_SUCCESS
-        || (!admission_probe && !adapted_build(build))) throw std::runtime_error("Windows build not adapted (22631, 26100, 26200, 26300)");
+    // Unknown builds (2026-12-23; simplify-8): the glass no longer refuses a build number it does not know. It writes the
+    // warning down and tries: the module, layout and surface checks below still decide, and a session that cannot hold
+    // falls back to the native taskbar through the keeper's existing retry limit instead of looping. A build the registry
+    // does not name is still a refusal, since nothing can be adapted blind.
+    if(RegGetValueW(HKEY_LOCAL_MACHINE,key,L"CurrentBuildNumber",RRF_RT_REG_SZ,nullptr,build,&size)!=ERROR_SUCCESS)
+        throw std::runtime_error("Windows build number unavailable");
+    if(!admission_probe && !adapted_build(build)) {
+        const std::wstring note=std::wstring(build);
+        audit_line(L"Windows build "+note+L" is not one the glass is adapted to (22631, 26100, 26200, 26300); trying anyway");
+    }
     (void)revision; // the revision (monthly update) is not pinned (adapted_build)
     unsigned monitors{};
     if(!EnumDisplayMonitors(nullptr,nullptr,[](HMONITOR,HDC,LPRECT,LPARAM value)->BOOL {++*reinterpret_cast<unsigned*>(value); return TRUE;},reinterpret_cast<LPARAM>(&monitors)))

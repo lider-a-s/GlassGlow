@@ -1,6 +1,5 @@
 // Content-sized glass islands and compact highlight pills for the native taskbar.
-// Reads the XAML tree (Windows 11 23H2 22631 layout, see the tree dump in
-// docs/optical-glass-2026-11-08.md): TaskbarFrame > RootGrid > TaskbarFrameRepeater holds
+// Reads the XAML tree (Windows 11 23H2 22631 layout, from the 2026-11-08 tree dump): TaskbarFrame > RootGrid > TaskbarFrameRepeater holds
 // the buttons, each with a "BackgroundElement" Border that native hover/active states
 // colour; SystemTrayFrame > SystemTrayFrameGrid holds the tray. Native highlight borders
 // are hidden with their Composition visual (as the background lease does) and replaced by

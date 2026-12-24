@@ -2,7 +2,6 @@ $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $runtime=Join-Path $PSScriptRoot '../mods/liquid-glass-taskbar/runtime'
 . (Join-Path $runtime 'refresh_policy.ps1')
-. (Join-Path $runtime 'settings.ps1')
 $checks=0
 function Reject([scriptblock]$Action){$caught=$false;try{& $Action | Out-Null}catch{$caught=$true};if(!$caught){throw 'Invalid refresh configuration accepted'};$script:checks++}
 $valid=@{FramesPerSecond=120;HighRefresh=$true;Seconds=60;Mode='review';Steady=$true;ExerciseControls=$false;DualDisplay=$false;AutoHide=$false}
@@ -36,7 +35,7 @@ foreach($key in @('profile','latest_capture','pending_frame','dual_display','aut
     $copy.$key=if($key -eq 'channel_version'){4}elseif($key -eq 'dispatch_interval_ms'){8}else{!$copy.$key}
     Reject {Assert-LgRefreshBuild $copy $true}
 }
-# Production settings accept caps up to 240 and refuse anything else.
+# Production refresh scope accepts caps up to 240 and refuses anything else.
 # Shadow admission must fail before output creation, shader work or compilation.
 foreach($argsForBuild in @(@{CreditShadow=$true},
     @{CreditShadow=$true;Profile=$true;HighRefresh=$true},
@@ -44,8 +43,6 @@ foreach($argsForBuild in @(@{CreditShadow=$true},
     @{CreditShadow=$true;OwnedTest=$true;Profile=$true})){
     Reject {& (Join-Path $runtime 'build.ps1') @argsForBuild}
 }
-foreach($fps in @(120,144,240)){Assert-LgPreferences ([pscustomobject]@{schema=1;framesPerSecond=$fps;sessionSeconds=60});++$checks}
-foreach($fps in @(90,165,300)){Reject {Assert-LgPreferences ([pscustomobject]@{schema=1;framesPerSecond=$fps;sessionSeconds=60})}}
 # These actual launcher invocations must reject scope before even the read-only audit.
 foreach($argsForRun in @(@{FramesPerSecond=90},@{FramesPerSecond=240;HighRefreshExperiment=$true;Seconds=121;RequireSteadyProgress=$true},@{FramesPerSecond=144;HighRefreshExperiment=$true;Seconds=60})){
     Reject {& (Join-Path $runtime 'run.ps1') @argsForRun}

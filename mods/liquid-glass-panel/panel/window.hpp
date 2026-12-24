@@ -10,8 +10,8 @@
 //   - The Look page (S5): a row per style key of lg_look::keys, each with its own reset. Changes are sent as one
 //     `look KEY=VALUE ...` command at most every 100 ms, so a slider being dragged sends at most 10 a second, and its
 //     last value always goes.
-//   - The DWM page (S6): the fake glass's switches, look, rules and state, each change through style.ps1 dwm in the
-//     tray's queue. The window passes its foreground right on with each command, so an administrator prompt that a
+//   - The Advanced page: the performance and auto-hide settings, each change through the same commands.
+//     The window passes its foreground right on with each command, so any prompt a command raises comes up in front.
 //     command raises comes up in front.
 //   - The Set up page (S7, D5), first in the list while nothing is set up: each consent in DISCLOSURE.md's words, then
 //     one command, setup, for the tray to install from the release folder. The About page: the version and builds,
@@ -61,8 +61,8 @@ static ULONGLONG g_hold_until{}; // after a change sent from here, the controls 
 static constexpr UINT_PTR timer_look=7;
 static std::map<std::wstring,std::wstring> g_look_dirty; static ULONGLONG g_look_sent{}, g_look_hold_until{}; static bool g_look_timer{};
 static lg_style::GlassStyle g_look_opened; static bool g_look_snapshot{};
-// The DWM page (S6): opened once (its details read then and after each change); its look moved here and not applied.
-static bool g_dwm_seen{}, g_dwm_look_edited{};
+// The Advanced page: the performance and auto-hide settings (the window glass module is gone, 2026-12-23).
+
 static void look_flush();
 
 static std::wstring memory_text() {
@@ -201,7 +201,7 @@ static std::wstring page_xaml() {
     <ListViewItem AutomationProperties.Name="@nav_status@"><StackPanel Orientation="Horizontal" Spacing="11"><Border x:Name="Pill1" Width="3" Height="16" CornerRadius="1.5" Background="{ThemeResource LgBrand}" Opacity="0" VerticalAlignment="Center"/><FontIcon Glyph="&#xE9D9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"/><TextBlock Text="@nav_status@"/></StackPanel></ListViewItem>
     <ListViewItem AutomationProperties.Name="@nav_surfaces@"><StackPanel Orientation="Horizontal" Spacing="11"><Border x:Name="Pill2" Width="3" Height="16" CornerRadius="1.5" Background="{ThemeResource LgBrand}" Opacity="0" VerticalAlignment="Center"/><FontIcon Glyph="&#xE771;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"/><TextBlock Text="@nav_surfaces@"/></StackPanel></ListViewItem>
     <ListViewItem AutomationProperties.Name="@nav_look@"><StackPanel Orientation="Horizontal" Spacing="11"><Border x:Name="Pill3" Width="3" Height="16" CornerRadius="1.5" Background="{ThemeResource LgBrand}" Opacity="0" VerticalAlignment="Center"/><FontIcon Glyph="&#xE790;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"/><TextBlock Text="@nav_look@"/></StackPanel></ListViewItem>
-    <ListViewItem AutomationProperties.Name="@nav_dwm@"><StackPanel Orientation="Horizontal" Spacing="11"><Border x:Name="Pill4" Width="3" Height="16" CornerRadius="1.5" Background="{ThemeResource LgBrand}" Opacity="0" VerticalAlignment="Center"/><FontIcon Glyph="&#xE7F4;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"/><TextBlock Text="@nav_dwm@"/></StackPanel></ListViewItem>
+    <ListViewItem AutomationProperties.Name="@nav_advanced@"><StackPanel Orientation="Horizontal" Spacing="11"><Border x:Name="Pill4" Width="3" Height="16" CornerRadius="1.5" Background="{ThemeResource LgBrand}" Opacity="0" VerticalAlignment="Center"/><FontIcon Glyph="&#xE7F4;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"/><TextBlock Text="@nav_advanced@"/></StackPanel></ListViewItem>
     <ListViewItem x:Name="NavAbout" AutomationProperties.Name="@nav_about@"><StackPanel Orientation="Horizontal" Spacing="11"><Border x:Name="Pill5" Width="3" Height="16" CornerRadius="1.5" Background="{ThemeResource LgBrand}" Opacity="0" VerticalAlignment="Center"/><FontIcon Glyph="&#xE946;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"/><TextBlock Text="@nav_about@"/></StackPanel></ListViewItem>
   </ListView>
   <Border Height="1" Margin="6,10,6,4" Background="{ThemeResource LgCardStroke}"/>
@@ -232,10 +232,13 @@ static std::wstring page_xaml() {
         <StackPanel Spacing="2">
           <TextBlock Text="@components_title@" Style="{StaticResource LgCardTitle}"/>
           <Grid ColumnSpacing="10" MinHeight="40">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <TextBlock Text="@comp_taskbar@" VerticalAlignment="Center"/>
             <TextBlock x:Name="CompTaskbarNote" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource LgHint}"/>
             <ToggleSwitch x:Name="CompTaskbar" Grid.Column="2" MinWidth="0" OnContent="" OffContent="" IsHitTestVisible="False" IsTabStop="False" VerticalAlignment="Center" AutomationProperties.Name="@comp_taskbar@"/>
+            <!-- Under the row (simplify-17): what to do when the glass is not rendering, in plain words. -->
+            <TextBlock x:Name="CompTaskbarAdvice" Grid.Row="1" Grid.ColumnSpan="3" Style="{StaticResource LgHint}" Margin="0,2,0,2"/>
           </Grid>
           <Grid ColumnSpacing="10" MinHeight="40">
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -252,13 +255,25 @@ static std::wstring page_xaml() {
           <TextBlock Text="@comp_note@" Style="{StaticResource LgHint}" Margin="0,2,0,0"/>
         </StackPanel>
       </Border>
+      <!-- Re-consent (simplify-12): the panel shows this card only while consent.json names another panel binary than the
+           one that is running, so a replaced panel is synced from the home page and not at the next sign-in. -->
+      <StackPanel x:Name="ReconsentCard" Visibility="Collapsed">
+        <Border Style="{StaticResource LgCardBorder}"><StackPanel Spacing="8">
+          <TextBlock Text="@reconsent_title@" Style="{StaticResource LgCardTitle}"/>
+          <TextBlock Text="@reconsent_hint@" Foreground="{ThemeResource LgSubtle}" TextWrapping="Wrap"/>
+          <StackPanel Orientation="Horizontal" Spacing="10">
+            <Button x:Name="ReconsentButton" Style="{StaticResource LgAccent}" Content="@reconsent@" AutomationProperties.Name="@reconsent@"/>
+            <TextBlock x:Name="ReconsentNote" VerticalAlignment="Center" Style="{StaticResource LgHint}"/>
+          </StackPanel>
+        </StackPanel></Border>
+      </StackPanel>
       <TextBlock x:Name="BusyText" Style="{StaticResource LgHint}"/>
       <StackPanel Orientation="Horizontal" Spacing="8">
         <Button x:Name="RetryButton" Content="@retry@" AutomationProperties.Name="@retry@"/>
+        <!-- Reset (simplify-10): one click rebuilds the glass through the tray's existing reset action. -->
+        <Button x:Name="ResetButton" Content="@reset@" AutomationProperties.Name="@reset@"/>
       </StackPanel>
     </StackPanel></Border>
-    <TextBlock Text="@runtime_title@" Style="{StaticResource LgCardTitle}" Margin="2,2,0,0"/>
-    <StackPanel x:Name="Cards" Spacing="12"/>
     <StackPanel Orientation="Horizontal" Spacing="8">
       <Button x:Name="LogsButton" Content="@logs@" AutomationProperties.Name="@logs@"/>
       <Button x:Name="DumpsButton" Content="@dumps@" AutomationProperties.Name="@dumps@"/>
@@ -314,7 +329,7 @@ static std::wstring page_xaml() {
       <ToggleSwitch x:Name="BatterySwitch" Header="@battery@" AutomationProperties.Name="@battery@"/>
     </StackPanel></Border>
   </StackPanel>
-  <StackPanel x:Name="PageDwm" Spacing="12" MaxWidth="780" HorizontalAlignment="Stretch" Visibility="Collapsed">
+  <StackPanel x:Name="PageAdvanced" Spacing="12" MaxWidth="780" HorizontalAlignment="Stretch" Visibility="Collapsed">
     <TextBlock Text="@advanced_title@" Style="{StaticResource LgPageTitle}"/>
     <TextBlock Text="@advanced_hint@" Style="{StaticResource LgHint}"/>
     <Border Style="{StaticResource LgCardBorder}"><StackPanel Spacing="8">
@@ -324,83 +339,6 @@ static std::wstring page_xaml() {
       <TextBlock Text="@advanced_autohide@" FontWeight="SemiBold" Margin="0,8,0,0"/>
       <StackPanel x:Name="AdvancedAutoHide" Spacing="2"/>
     </StackPanel></Border>
-    <Border Style="{StaticResource LgCardBorder}"><StackPanel Spacing="8">
-      <TextBlock Text="@dwm_title@" Style="{StaticResource LgCardTitle}"/>
-      <Border Background="{ThemeResource LgRiskBg}" BorderBrush="{ThemeResource LgRiskText}" BorderThickness="1" CornerRadius="6" Padding="10,8">
-        <Grid ColumnSpacing="8">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-          <FontIcon Glyph="&#xE7BA;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Foreground="{ThemeResource LgRiskText}" VerticalAlignment="Top" Margin="0,2,0,0"/>
-          <TextBlock Grid.Column="1" Text="@dwm_risk@" Foreground="{ThemeResource LgRiskText}" TextWrapping="Wrap"/>
-        </Grid>
-      </Border>
-      <TextBlock Text="@dwm_state@" Style="{StaticResource LgCardTitle}"/>
-      <TextBlock Text="@dwm_intro@" Style="{StaticResource LgHint}"/>
-      <TextBlock x:Name="DwmState" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
-      <TextBlock x:Name="DwmResult" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
-      <TextBlock x:Name="DwmDetails" FontSize="12" FontFamily="Cascadia Mono, Consolas" Foreground="{ThemeResource LgSubtle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
-      <StackPanel Orientation="Horizontal"><Button x:Name="DwmRefresh" Content="@dwm_refresh@" AutomationProperties.Name="@dwm_refresh@"/></StackPanel>
-    </StackPanel></Border>
-    <Border x:Name="DwmMissing" Style="{StaticResource LgCardBorder}" Visibility="Collapsed"><StackPanel Spacing="4">
-      <TextBlock Text="@dwm_missing_title@" Style="{StaticResource LgCardTitle}"/>
-      <TextBlock Text="@dwm_missing@" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
-    </StackPanel></Border>
-    <StackPanel x:Name="DwmControls" Spacing="12">
-    <Border Style="{StaticResource LgCardBorder}"><StackPanel Spacing="2">
-      <TextBlock Text="@dwm_switches@" Style="{StaticResource LgCardTitle}"/>
-      <Grid ColumnSpacing="10" MinHeight="48">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <StackPanel VerticalAlignment="Center" Margin="0,4,0,4"><TextBlock Text="@dwm_switch@"/><TextBlock Text="@dwm_switch_hint@" FontSize="12" Opacity="0.75" TextWrapping="Wrap"/></StackPanel>
-        <FontIcon Grid.Column="1" Glyph="&#xEA18;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Opacity="0.8" VerticalAlignment="Center"/>
-        <ToggleSwitch x:Name="DwmSwitch" Grid.Column="2" OnContent="" OffContent="" MinWidth="0" VerticalAlignment="Center" AutomationProperties.Name="@dwm_switch@"/>
-      </Grid>
-      <Grid ColumnSpacing="10" MinHeight="48">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <StackPanel VerticalAlignment="Center" Margin="0,4,0,4"><TextBlock Text="@title_bars@"/><TextBlock Text="@title_bars_hint@" FontSize="12" Opacity="0.75" TextWrapping="Wrap"/></StackPanel>
-        <FontIcon Grid.Column="1" Glyph="&#xEA18;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Opacity="0.8" VerticalAlignment="Center"/>
-        <ToggleSwitch x:Name="TitleSwitch" Grid.Column="2" OnContent="" OffContent="" MinWidth="0" VerticalAlignment="Center" AutomationProperties.Name="@title_bars@"/>
-      </Grid>
-    </StackPanel></Border>
-    <Border Style="{StaticResource LgCardBorder}"><StackPanel Spacing="2">
-      <TextBlock Text="@dwm_look@" Style="{StaticResource LgCardTitle}"/>
-      <Grid ColumnSpacing="10" MinHeight="48">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="200"/><ColumnDefinition Width="Auto" MinWidth="40"/><ColumnDefinition Width="56"/></Grid.ColumnDefinitions>
-        <StackPanel VerticalAlignment="Center" Margin="0,4,0,4"><TextBlock Text="@dwm_blur@"/><TextBlock Text="@dwm_blur_hint@" FontSize="12" Opacity="0.75" TextWrapping="Wrap"/></StackPanel>
-        <Slider x:Name="DwmBlur" Grid.Column="1" Minimum="1" Maximum="29" StepFrequency="0.5" SmallChange="0.5" LargeChange="2" VerticalAlignment="Center" AutomationProperties.Name="@dwm_blur@"/>
-        <TextBlock x:Name="DwmBlurValue" Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right"/>
-      </Grid>
-      <Grid ColumnSpacing="10" MinHeight="48">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="200"/><ColumnDefinition Width="Auto" MinWidth="40"/><ColumnDefinition Width="56"/></Grid.ColumnDefinitions>
-        <StackPanel VerticalAlignment="Center" Margin="0,4,0,4"><TextBlock Text="@dwm_frost@"/><TextBlock Text="@dwm_frost_hint@" FontSize="12" Opacity="0.75" TextWrapping="Wrap"/></StackPanel>
-        <Slider x:Name="DwmFrost" Grid.Column="1" Minimum="1" Maximum="16" StepFrequency="0.5" SmallChange="0.5" LargeChange="2" VerticalAlignment="Center" AutomationProperties.Name="@dwm_frost@"/>
-        <TextBlock x:Name="DwmFrostValue" Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right"/>
-        <ToggleSwitch x:Name="DwmFrostOn" Grid.Column="3" OnContent="" OffContent="" MinWidth="0" VerticalAlignment="Center" AutomationProperties.Name="开启额外磨砂"/>
-      </Grid>
-      <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,8,0,0">
-        <Button x:Name="DwmApply" Style="{StaticResource LgAccent}" AutomationProperties.Name="@dwm_apply@"><StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xEA18;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14"/><TextBlock Text="@dwm_apply@"/></StackPanel></Button>
-        <Button x:Name="DwmLookDefault" AutomationProperties.Name="@dwm_look_default@"><StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xEA18;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14"/><TextBlock Text="@dwm_look_default@"/></StackPanel></Button>
-      </StackPanel>
-      <TextBlock Text="@dwm_look_hint@" Foreground="{ThemeResource LgSubtle}" TextWrapping="Wrap" Margin="0,6,0,0"/>
-    </StackPanel></Border>
-    <Border Style="{StaticResource LgCardBorder}"><StackPanel Spacing="8">
-      <TextBlock Text="@dwm_rules@" Style="{StaticResource LgCardTitle}"/>
-      <TextBlock Text="@dwm_rules_hint@" Foreground="{ThemeResource LgSubtle}" TextWrapping="Wrap"/>
-      <StackPanel x:Name="DwmRuleRows" Spacing="2"/>
-      <StackPanel Orientation="Horizontal" Spacing="8">
-        <ComboBox x:Name="RuleKind" MinWidth="200" AutomationProperties.Name="@rule_kind@"><x:String>@rule_except@</x:String><x:String>@rule_take@</x:String></ComboBox>
-        <ComboBox x:Name="RuleBy" MinWidth="200" AutomationProperties.Name="@rule_by@"><x:String>@rule_exe@</x:String><x:String>@rule_class@</x:String><x:String>@rule_package@</x:String></ComboBox>
-      </StackPanel>
-      <StackPanel Orientation="Horizontal" Spacing="8">
-        <TextBox x:Name="RuleValue" Width="300" PlaceholderText="@rule_value@" AutomationProperties.Name="规则内容"/>
-        <Button x:Name="RuleAdd" Content="@rule_add@" AutomationProperties.Name="@rule_add@"/>
-      </StackPanel>
-      <TextBlock x:Name="RuleHint" Foreground="{ThemeResource LgSubtle}" TextWrapping="Wrap"/>
-    </StackPanel></Border>
-    <Border Style="{StaticResource LgCardBorder}"><StackPanel Spacing="8">
-      <TextBlock Text="@dwm_crash@" Style="{StaticResource LgCardTitle}"/>
-      <TextBlock Text="@dwm_crash_hint@" Foreground="{ThemeResource LgSubtle}" TextWrapping="Wrap"/>
-      <StackPanel Orientation="Horizontal"><Button x:Name="DwmClearCrash" AutomationProperties.Name="@dwm_clear_crash@"><StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xEA18;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14"/><TextBlock Text="@dwm_clear_crash@"/></StackPanel></Button></StackPanel>
-    </StackPanel></Border>
-    </StackPanel>
   </StackPanel>
   <StackPanel x:Name="PageSetup" Spacing="12" MaxWidth="780" HorizontalAlignment="Stretch" Visibility="Collapsed">
     <TextBlock Text="@setup_title@" Style="{StaticResource LgPageTitle}"/>
@@ -425,10 +363,6 @@ static std::wstring page_xaml() {
         <CheckBox x:Name="ConsentBanners" IsChecked="True" AutomationProperties.Name="ConsentBanners"><TextBlock Text="@consent_banners@" TextWrapping="Wrap"/></CheckBox>
         <CheckBox x:Name="ConsentJumpLists" IsChecked="True" AutomationProperties.Name="ConsentJumpLists"><TextBlock Text="@consent_jumplists@" TextWrapping="Wrap"/></CheckBox>
       </StackPanel>
-    </StackPanel></Border>
-    <Border Style="{StaticResource LgCardBorder}"><StackPanel Spacing="8">
-      <TextBlock Text="@setup_dwm@" Style="{StaticResource LgCardTitle}"/>
-      <CheckBox x:Name="ConsentDwm" AutomationProperties.Name="ConsentDwm"><TextBlock Text="@consent_dwm@" TextWrapping="Wrap"/></CheckBox>
     </StackPanel></Border>
     <Border Style="{StaticResource LgCardBorder}"><StackPanel Spacing="8">
       <ComboBox x:Name="SetupFps" Header="@setup_fps@" AutomationProperties.Name="@setup_fps@" MinWidth="160">
@@ -537,14 +471,13 @@ struct Ui {
     wux::Hosting::DesktopWindowXamlSource source{nullptr};
     winrt::com_ptr<IDesktopWindowXamlSourceNative2> native; HWND island{};
     wux::FrameworkElement root{nullptr};
-    wuxc::ListView nav{nullptr}; wuxc::StackPanel page_status{nullptr}, page_surfaces{nullptr}, cards{nullptr}, surface_rows{nullptr};
+    wuxc::ListView nav{nullptr}; wuxc::StackPanel page_status{nullptr}, page_surfaces{nullptr}, surface_rows{nullptr};
     wuxc::Image brand_icon{nullptr};
     wuxc::ToggleSwitch master_switch{nullptr}, side_startup{nullptr}, comp_taskbar{nullptr}, comp_notifications{nullptr}, comp_start{nullptr};
     wuxc::HyperlinkButton uninstall_start{nullptr};
-    wuxc::TextBlock comp_taskbar_note{nullptr}, comp_notifications_note{nullptr}, comp_start_note{nullptr};
+    wuxc::TextBlock comp_taskbar_note{nullptr}, comp_taskbar_advice{nullptr}, comp_notifications_note{nullptr}, comp_start_note{nullptr};
     wuxc::TextBlock state_dot{nullptr}, state_text{nullptr}, state_note{nullptr}, busy{nullptr}, profile_hint{nullptr}, fps_note{nullptr};
-    wuxc::Button retry{nullptr}, logs{nullptr}, dumps{nullptr}, report{nullptr}, use{nullptr}, del{nullptr}, save{nullptr}, rename{nullptr};
-    std::vector<wuxc::TextBlock> card_bodies;
+    wuxc::Button retry{nullptr}, reset{nullptr}, logs{nullptr}, dumps{nullptr}, report{nullptr}, use{nullptr}, del{nullptr}, save{nullptr}, rename{nullptr};
     std::vector<wuxc::ToggleSwitch> switches; std::vector<wuxc::TextBlock> switch_notes;
     wuxc::ComboBox explorer_mode{nullptr}, profile_box{nullptr}, backdrop{nullptr}, theme{nullptr}, quality{nullptr};
     wuxc::ToggleSwitch recording{nullptr}, battery{nullptr};
@@ -561,22 +494,18 @@ struct Ui {
     wuxc::Button look_round{nullptr}, look_classic{nullptr}, look_revert{nullptr}, look_defaults{nullptr}, look_save{nullptr};
     wuxc::TextBox look_name{nullptr};
     std::vector<LookRow> look_rows; bool can{}, custom_quality{};
-    // The DWM page.
-    wuxc::StackPanel page_dwm{nullptr}, dwm_controls{nullptr}, dwm_rule_rows{nullptr}, advanced_auto_hide{nullptr}; wux::FrameworkElement dwm_missing{nullptr};
-    wuxc::TextBlock dwm_state{nullptr}, dwm_result{nullptr}, dwm_details{nullptr}, dwm_blur_value{nullptr}, dwm_frost_value{nullptr}, rule_hint{nullptr};
-    wuxc::ToggleSwitch dwm_switch{nullptr}, title_switch{nullptr}, dwm_frost_on{nullptr};
-    wuxc::Slider dwm_blur{nullptr}, dwm_frost{nullptr};
-    wuxc::Button dwm_refresh{nullptr}, dwm_apply{nullptr}, dwm_look_default{nullptr}, rule_add{nullptr}, dwm_clear_crash{nullptr};
-    wuxc::ComboBox rule_kind{nullptr}, rule_by{nullptr}; wuxc::TextBox rule_value{nullptr};
-    std::vector<std::wstring> dwm_rules; bool dwm_can{};
+    // The Advanced page: the performance and auto-hide settings only.
+    wuxc::StackPanel page_advanced{nullptr}, advanced_auto_hide{nullptr};
     // The Set up and About pages.
     wuxc::StackPanel page_setup{nullptr}, page_about{nullptr}, uninstall_confirm{nullptr}; wuxc::ListViewItem nav_setup{nullptr};
     wuxc::TextBlock setup_checks{nullptr}, setup_note{nullptr}, about_version{nullptr}, about_builds{nullptr}, about_update_note{nullptr}, uninstall_note{nullptr};
     wuxc::CheckBox consent_diag{nullptr}, consent_capture{nullptr}, consent_background{nullptr}, consent_shell{nullptr}, consent_flyouts{nullptr},
-        consent_banners{nullptr}, consent_jumplists{nullptr}, consent_dwm{nullptr};
+        consent_banners{nullptr}, consent_jumplists{nullptr};
     wuxc::ComboBox setup_fps{nullptr}; wux::FrameworkElement setup_shield{nullptr};
     wuxc::Button setup_disclosure{nullptr}, setup_go{nullptr}, setup_pwsh_download{nullptr}, about_disclosure{nullptr}, about_folder{nullptr}, about_github{nullptr}, about_check_update{nullptr}, about_update_download{nullptr}, uninstall_yes{nullptr}, uninstall_no{nullptr};
     bool was_set_up{};
+    // The home page's re-consent card (simplify-12): shown by the state, not by the page.
+    wuxc::StackPanel reconsent_card{nullptr}; wuxc::Button reconsent{nullptr}; wuxc::TextBlock reconsent_note{nullptr};
     std::vector<wux::FrameworkElement> pills; bool high_contrast{}; // S8: the page list's accent bars; high contrast on
     wuxc::ToggleSwitch shell_search{nullptr}, shell_banners{nullptr}, shell_jumplists{nullptr};
 };
@@ -604,14 +533,13 @@ static void apply_theme() {
 }
 
 // The pages, in the list's order (S7: Set up first, shown only while nothing is set up; About last).
-enum Page : int { page_setup=0, page_status, page_surfaces, page_look, page_dwm, page_about };
+enum Page : int { page_setup=0, page_status, page_surfaces, page_look, page_advanced, page_about };
 static void show_page(int index) {
     if(index<0) index=page_status;
     for(size_t i=0;i<g_ui->pills.size();++i) g_ui->pills[i].Opacity(int(i)==index ? 1.0 : 0.0);
     auto shown=[index](int page){ return index==page ? wux::Visibility::Visible : wux::Visibility::Collapsed; };
     g_ui->page_setup.Visibility(shown(page_setup)); g_ui->page_status.Visibility(shown(page_status)); g_ui->page_surfaces.Visibility(shown(page_surfaces));
-    g_ui->page_look.Visibility(shown(page_look)); g_ui->page_dwm.Visibility(shown(page_dwm)); g_ui->page_about.Visibility(shown(page_about));
-    if(index==page_dwm && !g_dwm_seen) { g_dwm_seen=true; read_dwm_details(); }
+    g_ui->page_look.Visibility(shown(page_look)); g_ui->page_advanced.Visibility(shown(page_advanced)); g_ui->page_about.Visibility(shown(page_about));
     // Revert's look: the one when the Look page first opened.
     if(index==page_look && !g_look_snapshot) { std::lock_guard lock(g_view_lock); g_look_opened=g_view.state.style; g_look_snapshot=true; }
 }
@@ -936,11 +864,8 @@ static void build_look() {
     // The live preview at the top of the page (2026-12-22; the desktop's own wallpaper and the pinned apps' own icons
     // since 2026-12-23): acrylic glass over the real picture, and the round drop that follows the pointer in the bar.
     {
-        const auto hint_style=ui.root.Resources().Lookup(winrt::box_value(L"LgHint")).as<wux::Style>();
         wuxc::Border card; card.Style(card_style); wuxc::StackPanel panel; panel.Spacing(8);
         wuxc::TextBlock head; head.Text(L"实时预览"); head.Style(title_style);
-        wuxc::TextBlock hint; hint.Style(hint_style);
-        hint.Text(L"用你自己的桌面壁纸和任务栏固定的应用做场景，玻璃条是亚克力：模糊看霜感，tint 看白度，清晰度看字，圆角看弧度；鼠标放到玻璃条上，水滴跟着走");
         const std::wstring wallpaper=preview_wallpaper_path(), cache=preview_icon_cache_dir();
         wuxc::Border scene; scene.Height(176); scene.CornerRadius(wux::CornerRadius{12,12,12,12});
         scene.BorderThickness(wux::ThicknessHelper::FromLengths(1,1,1,1));
@@ -1040,7 +965,7 @@ static void build_look() {
         catcher.PointerExited([drop](IInspectable const&,wux::Input::PointerRoutedEventArgs const&){ drop.Opacity(0.0); });
         stage.Children().Append(bar); stage.Children().Append(catcher); stage.Children().Append(drop);
         scene.Child(stage);
-        panel.Children().Append(head); panel.Children().Append(hint); panel.Children().Append(scene);
+        panel.Children().Append(head); panel.Children().Append(scene);
         card.Child(panel);
         ui.preview_bar=bar; ui.preview_fill=fill; ui.preview_haze=haze; ui.preview_sheen=sheen; ui.preview_drop=drop;
         ui.preview_title=title; ui.preview_sub=sub; ui.preview_icons=icons;
@@ -1150,78 +1075,6 @@ static void build_look() {
     preview_refresh();
 }
 
-// ---- The DWM page (S6)
-static std::wstring dwm_value(double v) { wchar_t t[24]{}; swprintf(t,std::size(t),L"%g",v); return t; }
-// The look the sliders would apply, and whether it differs from the saved one.
-static std::wstring dwm_look_args() {
-    auto& ui=*g_ui;
-    return L"blur="+dwm_value(ui.dwm_blur.Value())+L" frost="+(ui.dwm_frost_on.IsOn() ? dwm_value(ui.dwm_frost.Value()) : std::wstring(L"off"));
-}
-static std::wstring dwm_saved_args(State const& s) {
-    return L"blur="+(s.dwm_blur.empty() ? std::wstring(L"4") : s.dwm_blur)+L" frost="+(s.dwm_frost.empty() ? std::wstring(L"15") : s.dwm_frost);
-}
-static void dwm_look_marks() {
-    auto& ui=*g_ui; State s; { std::lock_guard lock(g_view_lock); s=g_view.state; }
-    ui.dwm_blur_value.Text(dwm_value(ui.dwm_blur.Value())); ui.dwm_frost_value.Text(ui.dwm_frost_on.IsOn() ? dwm_value(ui.dwm_frost.Value()) : L"关闭");
-    ui.dwm_frost.IsEnabled(ui.dwm_can && ui.dwm_frost_on.IsOn());
-    ui.dwm_apply.IsEnabled(ui.dwm_can && dwm_look_args()!=dwm_saved_args(s));
-}
-// A rule as words: "except exe=notepad.exe" is "Leave out: Program (exe=) notepad.exe".
-static std::wstring rule_words(std::wstring const& rule) {
-    const auto sp=rule.find(L' '); const auto verb=rule.substr(0,sp); const auto what=sp==std::wstring::npos ? std::wstring() : rule.substr(sp+1);
-    const auto eq=what.find(L'='); const auto kind=what.substr(0,eq);
-    auto word=[](wchar_t const* key){ for(auto const& [k,v]:lg_text::xaml_words) if(std::wstring_view(k)==key) return std::wstring(v); return std::wstring(key); };
-    return word(verb==L"take" ? L"rule_take" : L"rule_except")+L": "+word(kind==L"class" ? L"rule_class" : kind==L"package" ? L"rule_package" : L"rule_exe")+L" "+(eq==std::wstring::npos ? what : what.substr(eq+1));
-}
-static void apply_dwm(View const& v) {
-    auto& ui=*g_ui; const auto& s=v.state;
-    ui.dwm_missing.Visibility(s.dwm_installed ? wux::Visibility::Collapsed : wux::Visibility::Visible);
-    ui.dwm_controls.Visibility(s.dwm_installed ? wux::Visibility::Visible : wux::Visibility::Collapsed);
-    ui.dwm_can=s.consent && s.dwm_installed && !g_pwsh.empty() && v.pending==0;
-    // The state, from the files and the adapter's events.
-    std::wstring state=std::wstring(lg_text::dwm_s_switch)+(s.dwm_on ? lg_text::on_word : lg_text::off_word)+lg_text::dwm_s_in+(s.dwm_in ? lg_text::yes_word : lg_text::no_word);
-    if(s.dwm_in && s.dwm_blind) state+=lg_text::dwm_s_blind;
-    state+=L"\n"+std::wstring(lg_text::dwm_s_titles)+(s.title_bars ? lg_text::on_word : lg_text::off_word)+lg_text::dwm_s_helper+(s.dwm_helper ? lg_text::dwm_s_running : lg_text::dwm_s_not_running);
-    state+=L"\n"+std::wstring(lg_text::dwm_s_look)+(s.dwm_blur.empty() ? L"4" : s.dwm_blur)+lg_text::dwm_s_frost+(s.dwm_frost.empty() ? L"15" : s.dwm_frost)+(s.dwm_blur.empty() && s.dwm_frost.empty() ? lg_text::dwm_s_defaults : L"");
-    state+=L"\n"+std::wstring(lg_text::dwm_s_rules)+std::to_wstring(s.dwm_rules.size());
-    ui.dwm_state.Text(state);
-    std::wstring said=v.dwm_result;
-    if(said.find(L"not approved")!=std::wstring::npos) said=lg_text::dwm_declined+said;
-    ui.dwm_result.Text(said.empty() ? std::wstring() : lg_text::dwm_last+said);
-    ui.dwm_result.Visibility(said.empty() ? wux::Visibility::Collapsed : wux::Visibility::Visible);
-    ui.dwm_details.Text(v.dwm_details); ui.dwm_details.Visibility(v.dwm_details.empty() ? wux::Visibility::Collapsed : wux::Visibility::Visible);
-    // The switches and the look: what is saved, unless a change made here is on its way (or the look moved here).
-    const bool hold=v.pending>0 || GetTickCount64()<g_hold_until;
-    if(!hold) { ui.dwm_switch.IsOn(s.dwm_on); ui.title_switch.IsOn(s.title_bars); }
-    if(!hold && !g_dwm_look_edited) {
-        ui.dwm_blur.Value(s.dwm_blur.empty() ? 4.0 : _wtof(s.dwm_blur.c_str()));
-        const bool frost_on=s.dwm_frost!=L"off"; ui.dwm_frost_on.IsOn(frost_on);
-        ui.dwm_frost.Value(!frost_on ? 15.0 : s.dwm_frost.empty() ? 15.0 : _wtof(s.dwm_frost.c_str()));
-    }
-    for(auto* t:{&ui.dwm_switch,&ui.title_switch,&ui.dwm_frost_on}) t->IsEnabled(ui.dwm_can);
-    ui.dwm_blur.IsEnabled(ui.dwm_can);
-    for(auto* b:{&ui.dwm_look_default,&ui.rule_add,&ui.dwm_clear_crash}) b->IsEnabled(ui.dwm_can);
-    for(auto* c:{&ui.rule_kind,&ui.rule_by}) c->IsEnabled(ui.dwm_can);
-    ui.rule_value.IsEnabled(ui.dwm_can);
-    dwm_look_marks();
-    // The rules: the list made again only when it changed. A Remove button holds its rule as text, not a control.
-    if(ui.dwm_rules!=s.dwm_rules) {
-        ui.dwm_rule_rows.Children().Clear(); ui.dwm_rules=s.dwm_rules;
-        for(auto const& rule:s.dwm_rules) {
-            wuxc::Grid row; row.MinHeight(40); row.ColumnSpacing(10);
-            wuxc::ColumnDefinition left; left.Width(wux::GridLengthHelper::FromValueAndType(1,wux::GridUnitType::Star)); row.ColumnDefinitions().Append(left);
-            wuxc::ColumnDefinition right; right.Width(wux::GridLengthHelper::Auto()); row.ColumnDefinitions().Append(right);
-            wuxc::TextBlock text; text.Text(rule_words(rule)); text.VerticalAlignment(wux::VerticalAlignment::Center); text.TextWrapping(wux::TextWrapping::Wrap);
-            wuxc::Button remove; wuxc::FontIcon icon; icon.Glyph(L"\xE74D"); icon.FontSize(14); icon.FontFamily(wux::Media::FontFamily(L"Segoe Fluent Icons, Segoe MDL2 Assets"));
-            remove.Content(icon); remove.VerticalAlignment(wux::VerticalAlignment::Center); wuxc::Grid::SetColumn(remove,1);
-            wux::Automation::AutomationProperties::SetName(remove,lg_text::rule_remove+rule);
-            wuxc::ToolTipService::SetToolTip(remove,winrt::box_value(winrt::hstring(lg_text::rule_remove+rule)));
-            remove.Click([rule](IInspectable const&,wux::RoutedEventArgs const&){ if(g_ui && g_ui->dwm_can) send(L"dwm remove "+rule); });
-            row.Children().Append(text); row.Children().Append(remove); ui.dwm_rule_rows.Children().Append(row);
-        }
-    }
-    for(auto const& child:ui.dwm_rule_rows.Children()) if(auto row=child.try_as<wuxc::Grid>()) for(auto const& c:row.Children()) if(auto b=c.try_as<wuxc::Button>()) b.IsEnabled(ui.dwm_can);
-}
 
 // ---- The Set up and About pages (S7)
 static bool ticked(wuxc::CheckBox const& c) { const auto v=c.IsChecked(); return v && v.Value(); }
@@ -1231,8 +1084,7 @@ static void setup_marks() {
     ui.setup_go.IsEnabled(ready && ticked(ui.consent_diag) && ticked(ui.consent_capture) && ticked(ui.consent_background));
     const bool shell=ticked(ui.consent_shell) && !g_package.shell.empty();
     for(auto* c:{&ui.consent_flyouts,&ui.consent_banners,&ui.consent_jumplists}) c->IsEnabled(shell);
-    ui.consent_shell.IsEnabled(!g_package.shell.empty()); ui.consent_dwm.IsEnabled(false); // the window glass part is not in this release (2026-12-23)
-    ui.setup_shield.Visibility(ticked(ui.consent_dwm) ? wux::Visibility::Visible : wux::Visibility::Collapsed);
+    ui.consent_shell.IsEnabled(!g_package.shell.empty());
 }
 static void apply_setup(View const& v) {
     auto& ui=*g_ui; const auto& s=v.state;
@@ -1251,13 +1103,16 @@ static void apply_setup(View const& v) {
 }
 static void apply_about(View const& v) {
     auto& ui=*g_ui; const auto& s=v.state;
-    ui.about_version.Text(lg_text::about_version+std::wstring(lg_text::app_version));
+    // The version shown is 玻光's own (2026-12-23; simplify-7): GLASSGLOW_VERSION beside the panel first, the compiled
+    // app_version (0.1.3) when that file is missing. The base project's VERSION (0.3.0) is never shown as ours.
+    // page can never print an old manifest's 0.1.0 while the shipped package is newer.
+    const std::wstring shown_version=g_package.version.empty() ? std::wstring(lg_text::app_version) : g_package.version;
+    ui.about_version.Text(lg_text::about_version+shown_version);
     std::wstring builds;
     if(!s.consent) builds=lg_text::about_not_set_up;
     else {
         builds=lg_text::about_taskbar+leaf_name(s.consent_runtime_dir);
         builds+=L"\n"+std::wstring(lg_text::about_shell)+(s.consent_shell_dir.empty() ? std::wstring(lg_text::about_none) : leaf_name(s.consent_shell_dir));
-        builds+=L"\n"+std::wstring(lg_text::about_dwm);
     }
     builds+=L"\n"+std::wstring(lg_text::about_panel)+leaf_name(own_exe());
     ui.about_builds.Text(builds);
@@ -1298,15 +1153,15 @@ static UpdateCheckResult fetch_latest_release() {
     auto attempt=[&](bool direct) {
         Handle session, connection, request;
         const DWORD access=direct ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
-        session.h=WinHttpOpen(L"GlassGlow/0.1.2",access,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
-        if(!session.h && !direct) session.h=WinHttpOpen(L"GlassGlow/0.1.2",WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
+        session.h=WinHttpOpen(L"GlassGlow/0.1.3",access,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
+        if(!session.h && !direct) session.h=WinHttpOpen(L"GlassGlow/0.1.3",WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
         if(!session.h) { result.detail=direct ? L"direct WinHttpOpen" : L"WinHttpOpen"; return false; }
         WinHttpSetTimeouts(session.h,5000,5000,10000,10000);
         connection.h=WinHttpConnect(session.h,L"api.github.com",INTERNET_DEFAULT_HTTPS_PORT,0);
         if(!connection.h) { result.detail=L"WinHttpConnect"; return false; }
         request.h=WinHttpOpenRequest(connection.h,L"GET",L"/repos/lider-a-s/GlassGlow/releases?per_page=1",nullptr,WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE);
         if(!request.h) { result.detail=L"WinHttpOpenRequest"; return false; }
-        const wchar_t headers[]=L"User-Agent: GlassGlow/0.1.2\r\nAccept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n";
+        const wchar_t headers[]=L"User-Agent: GlassGlow/0.1.3\r\nAccept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n";
         if(!WinHttpAddRequestHeaders(request.h,headers,static_cast<DWORD>(-1),WINHTTP_ADDREQ_FLAG_ADD|WINHTTP_ADDREQ_FLAG_REPLACE)) { result.detail=L"WinHttpAddRequestHeaders"; return false; }
         if(!WinHttpSendRequest(request.h,WINHTTP_NO_ADDITIONAL_HEADERS,0,WINHTTP_NO_REQUEST_DATA,0,0,0)) { result.detail=L"WinHttpSendRequest "+std::to_wstring(GetLastError()); return false; }
         if(!WinHttpReceiveResponse(request.h,nullptr)) { result.detail=L"WinHttpReceiveResponse "+std::to_wstring(GetLastError()); return false; }
@@ -1402,9 +1257,12 @@ static void apply_view() {
     ui.state_note.Text(note.empty() ? std::wstring() : note+L".");
     ui.state_note.Visibility(note.empty() ? wux::Visibility::Collapsed : wux::Visibility::Visible); // no empty line (S8)
     ui.retry.IsEnabled(s.live);
+    ui.reset.IsEnabled(s.consent); // the reset needs the consent the resume does (simplify-10)
     // The values of the controls: left as they were set while a change sent from here is on its way.
     const bool hold=v.pending>0 || GetTickCount64()<g_hold_until;
-    if(!hold) ui.master_switch.IsOn(s.keeper_alive && s.enabled);
+    // The switch shows the file, not the keeper (2026-12-24; simplify-11): on while enabled.txt says on, whatever the
+    // keeper's phase is — the row beside it says whether the glass can actually render.
+    if(!hold) ui.master_switch.IsOn(s.enabled);
     ui.master_switch.IsEnabled(s.consent && v.pending==0);
     if(!hold) ui.side_startup.IsOn(s.shortcut);
     ui.side_startup.IsEnabled(s.consent && g_pwsh_runs && v.pending==0);
@@ -1420,20 +1278,29 @@ static void apply_view() {
         if(phase.empty()) { note=s.keeper_alive ? lg_text::comp_not_started : lg_text::comp_stopped; return false; }
         note=lg_text::comp_stopping; return false;
     };
-    const bool taskbar_on=s.keeper_alive && s.phase==L"session";
+    // One predicate, one place (2026-12-24; simplify-11): the row says running only when the keeper is up, the switch
+    // file is on and the keeper's phase is session. Otherwise it says paused, with the state file's own reason — a
+    // native taskbar after a failed injection is paused here, never running.
+    const bool taskbar_on=glass_running(s);
     ui.comp_taskbar.IsOn(taskbar_on);
-    ui.comp_taskbar_note.Text(taskbar_on ? lg_text::comp_running : s.consent ? (s.keeper_alive ? lg_text::state_starting : lg_text::comp_stopped) : lg_text::comp_not_started);
+    ui.comp_taskbar_note.Text(glass_row_note(s));
+    const std::wstring advice=glass_row_advice(s);
+    ui.comp_taskbar_advice.Text(advice);
+    ui.comp_taskbar_advice.Visibility(advice.empty() ? wux::Visibility::Collapsed : wux::Visibility::Visible);
     wchar_t const* note_notifications=lg_text::comp_not_started;
     const bool notifications_on=host_state(L"notifications",note_notifications);
     ui.comp_notifications.IsOn(notifications_on); ui.comp_notifications_note.Text(note_notifications);
     wchar_t const* note_start=lg_text::comp_not_started;
     const bool start_on=host_state(L"start",note_start);
     ui.comp_start.IsOn(start_on); ui.comp_start_note.Text(note_start);
-    ui.busy.Text(v.pending>0 ? std::wstring(lg_text::working) : v.last_failure.empty() ? std::wstring() : lg_text::last_failed+v.last_failure);
+    // The re-consent card (2026-12-24; simplify-12): shown by the state alone — the consent naming another panel binary.
+    ui.reconsent_card.Visibility(s.reconsent ? wux::Visibility::Visible : wux::Visibility::Collapsed);
+    ui.reconsent.IsEnabled(!g_reconsent_busy && v.pending==0);
+    ui.reconsent_note.Text(!s.reconsent ? std::wstring()
+        : g_reconsent_busy || v.pending>0 ? std::wstring(lg_text::reconsent_working)
+        : v.last_failure.rfind(L"reconsent",0)==0 ? std::wstring(lg_text::last_failed)+v.last_failure : std::wstring());
+    ui.busy.Text(v.pending>0 ? std::wstring(lg_text::working) : !v.last_failure.empty() ? lg_text::last_failed+v.last_failure : v.notice);
     ui.busy.Visibility(ui.busy.Text().empty() ? wux::Visibility::Collapsed : wux::Visibility::Visible);
-    // The cards.
-    const auto sections=status_sections(s);
-    for(size_t i=0;i<sections.size() && i<ui.card_bodies.size();++i) ui.card_bodies[i].Text(sections[i].second);
     // The surfaces.
     const bool can=s.consent && !s.session_host().empty();
     for(unsigned f=0;f<lg_surfaces::family_count && f<ui.switches.size();++f) {
@@ -1485,23 +1352,14 @@ static void apply_view() {
     std::wstring active; bool modified=false; for(auto const& p:v.profiles) if(p.active) { active=p.name; modified=p.modified; }
     ui.look_profile.Text(active.empty() ? std::wstring(lg_text::look_no_profile) : lg_text::look_profile_in_use+active+(modified ? lg_text::modified : L""));
     for(auto* b:{&ui.look_round,&ui.look_classic,&ui.look_defaults,&ui.look_save}) b->IsEnabled(can);
-    apply_dwm(v); apply_setup(v); apply_about(v);
+    apply_setup(v); apply_about(v);
     ui.updating=false;
 }
 
-// The parts made in code: the Status page's cards and a row per surface.
+// The parts made in code: a row per surface.
 static void build_parts() {
     auto& ui=*g_ui;
     const auto card_style=ui.root.Resources().Lookup(winrt::box_value(L"LgCardBorder")).as<wux::Style>();
-    const auto title_style=ui.root.Resources().Lookup(winrt::box_value(L"LgCardTitle")).as<wux::Style>();
-    State now; { std::lock_guard lock(g_view_lock); now=g_view.state; }
-    for(auto const& [title,body]:status_sections(now)) {
-        wuxc::Border card; card.Style(card_style); wuxc::StackPanel panel;
-        wuxc::TextBlock head; head.Text(title); head.Style(title_style);
-        wuxc::TextBlock text; text.TextWrapping(wux::TextWrapping::Wrap); text.IsTextSelectionEnabled(true);
-        panel.Children().Append(head); panel.Children().Append(text); card.Child(panel);
-        ui.cards.Children().Append(card); ui.card_bodies.push_back(text);
-    }
     for(unsigned f=0;f<lg_surfaces::family_count;++f) {
         wuxc::Grid row; row.MinHeight(44);
         wuxc::ColumnDefinition left; left.Width(wux::GridLengthHelper::FromValueAndType(1,wux::GridUnitType::Star)); row.ColumnDefinitions().Append(left);
@@ -1550,6 +1408,7 @@ static void wire() {
     ui.preset_balanced.Click([](auto&&,auto&&){ look_preset(1); });
     ui.preset_sharp.Click([](auto&&,auto&&){ look_preset(2); });
     ui.retry.Click([](auto&&,auto&&){ send(L"retry"); });
+    ui.reset.Click([](auto&&,auto&&){ send(L"reset"); }); // the tray's one reset, from the window (simplify-10)
     ui.logs.Click([](auto&&,auto&&){ send(L"logs"); });
     ui.dumps.Click([](auto&&,auto&&){ send(L"dumps"); });
     ui.report.Click([](auto&&,auto&&){ send(L"report"); g_ui->busy.Text(lg_text::report_copied); });
@@ -1610,7 +1469,7 @@ static void wire() {
         g_ui->look_note.Text(lg_text::look_saved+n); send(L"profile-save "+n);
     });
     // The Set up page: the button waits for the three consents the taskbar glass needs; the choices go as one command.
-    for(auto* c:{&ui.consent_diag,&ui.consent_capture,&ui.consent_background,&ui.consent_shell,&ui.consent_flyouts,&ui.consent_banners,&ui.consent_jumplists,&ui.consent_dwm}) {
+    for(auto* c:{&ui.consent_diag,&ui.consent_capture,&ui.consent_background,&ui.consent_shell,&ui.consent_flyouts,&ui.consent_banners,&ui.consent_jumplists}) {
         c->Checked([](auto&&,auto&&){ if(g_ui) setup_marks(); }); c->Unchecked([](auto&&,auto&&){ if(g_ui) setup_marks(); });
     }
     ui.setup_fps.SelectedIndex(1);
@@ -1626,8 +1485,14 @@ static void wire() {
         auto bit=[](wuxc::CheckBox const& c){ return ticked(c) && c.IsEnabled() ? L"1" : L"0"; };
         const bool shell=ticked(ui.consent_shell) && ui.consent_shell.IsEnabled();
         send(std::wstring(L"setup fps=")+rates[i]+L" shell="+(shell ? L"1" : L"0")+L" flyouts="+(shell ? bit(ui.consent_flyouts) : L"0")
-            +L" banners="+(shell ? bit(ui.consent_banners) : L"0")+L" jumplists="+(shell ? bit(ui.consent_jumplists) : L"0")+L" dwm="+bit(ui.consent_dwm));
+            +L" banners="+(shell ? bit(ui.consent_banners) : L"0")+L" jumplists="+(shell ? bit(ui.consent_jumplists) : L"0"));
         ui.setup_note.Text(lg_text::setup_working);
+    });
+    // Re-consent (2026-12-24; simplify-12): the button sends one command; the tray runs the consent's own install and the
+    // card goes away by itself when the consent names this panel again.
+    ui.reconsent.Click([](auto&&,auto&&){
+        auto& ui=*g_ui; ui.reconsent.IsEnabled(false); ui.reconsent_note.Text(lg_text::reconsent_working);
+        send(L"reconsent");
     });
     // The About page; Uninstall asks once more on the page itself.
     ui.about_disclosure.Click([](auto&&,auto&&){ send(L"disclosure"); });
@@ -1638,28 +1503,6 @@ static void wire() {
     ui.uninstall_start.Click([](auto&&,auto&&){ g_ui->uninstall_confirm.Visibility(wux::Visibility::Visible); });
     ui.uninstall_no.Click([](auto&&,auto&&){ g_ui->uninstall_confirm.Visibility(wux::Visibility::Collapsed); });
     ui.uninstall_yes.Click([](auto&&,auto&&){ g_ui->uninstall_confirm.Visibility(wux::Visibility::Collapsed); g_ui->uninstall_note.Text(lg_text::uninstalling); send(L"uninstall"); });
-    // The DWM page.
-    ui.dwm_refresh.Click([](auto&&,auto&&){ refresh(); read_dwm_details(); });
-    ui.dwm_switch.Toggled([](IInspectable const& sender,wux::RoutedEventArgs const&){
-        if(!g_ui || g_ui->updating) return; send(std::wstring(L"dwm ")+(sender.as<wuxc::ToggleSwitch>().IsOn() ? L"on" : L"off")); });
-    ui.title_switch.Toggled([](IInspectable const& sender,wux::RoutedEventArgs const&){
-        if(!g_ui || g_ui->updating) return; send(std::wstring(L"dwm title_bars=")+(sender.as<wuxc::ToggleSwitch>().IsOn() ? L"on" : L"off")); });
-    auto look_moved=[](){ if(!g_ui || g_ui->updating) return; g_dwm_look_edited=true; dwm_look_marks(); };
-    ui.dwm_blur.ValueChanged([look_moved](IInspectable const&,wuxc::Primitives::RangeBaseValueChangedEventArgs const&){ look_moved(); });
-    ui.dwm_frost.ValueChanged([look_moved](IInspectable const&,wuxc::Primitives::RangeBaseValueChangedEventArgs const&){ look_moved(); });
-    ui.dwm_frost_on.Toggled([look_moved](IInspectable const&,wux::RoutedEventArgs const&){ look_moved(); });
-    ui.dwm_apply.Click([](auto&&,auto&&){ g_dwm_look_edited=false; send(L"dwm "+dwm_look_args()); });
-    ui.dwm_look_default.Click([](auto&&,auto&&){ g_dwm_look_edited=false; send(L"dwm look default"); });
-    ui.rule_kind.SelectedIndex(0); ui.rule_by.SelectedIndex(0);
-    ui.rule_add.Click([](auto&&,auto&&){
-        const std::wstring value(g_ui->rule_value.Text());
-        if(!rule_value_ok(value)) { g_ui->rule_hint.Text(lg_text::rule_bad); return; }
-        static wchar_t const* const kinds[]{L"exe",L"class",L"package"};
-        const int by=std::clamp(g_ui->rule_by.SelectedIndex(),0,2);
-        g_ui->rule_hint.Text(L""); send(std::wstring(L"dwm ")+(g_ui->rule_kind.SelectedIndex()==1 ? L"take " : L"except ")+kinds[by]+L"="+value);
-        g_ui->rule_value.Text(L"");
-    });
-    ui.dwm_clear_crash.Click([](auto&&,auto&&){ send(L"dwm clear-crash"); });
     // Tab past the last control comes round to the first (and Shift+Tab to the last), inside the window.
     ui.source.TakeFocusRequested([](wux::Hosting::DesktopWindowXamlSource const& source,wux::Hosting::DesktopWindowXamlSourceTakeFocusRequestedEventArgs const& args){
         using R=wux::Hosting::XamlSourceFocusNavigationReason; const auto why=args.Request().Reason();
@@ -1687,16 +1530,20 @@ static LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM w,LPARAM l) 
         return 0;
     }
     case WM_COPYDATA: {
-        // From the tray: "PENDING<tab>LAST FAILURE<tab>THE LAST DWM CHANGE'S WORDS".
+        // From the tray: "PENDING<tab>LAST FAILURE<tab>THE ONE NOTICE" (simplify-14: the notice keeps crossing into this
+        // process, so the re-consent's "the glass was not started" still shows here).
         auto const* data=reinterpret_cast<COPYDATASTRUCT const*>(l);
         if(data && data->dwData==0x4C48 && data->cbData<=16384) {
             const std::wstring text(static_cast<wchar_t const*>(data->lpData),data->cbData/sizeof(wchar_t));
-            const auto tab=text.find(L'\t'); const auto tab2=tab==std::wstring::npos ? tab : text.find(L'\t',tab+1);
+            const auto tab=text.find(L'\t');
             const int before=g_remote_pending;
             g_remote_pending=_wtoi(text.c_str());
-            g_remote_failure=tab==std::wstring::npos ? std::wstring() : text.substr(tab+1,tab2==std::wstring::npos ? std::wstring::npos : tab2-tab-1);
-            g_remote_dwm=tab2==std::wstring::npos ? std::wstring() : text.substr(tab2+1);
-            if(before>0 && g_remote_pending==0) { g_hold_until=0; refresh(); read_profiles(); if(g_dwm_seen) read_dwm_details(); } // read the state the change made at once
+            const std::wstring rest=tab==std::wstring::npos ? std::wstring() : text.substr(tab+1);
+            const auto tab2=rest.find(L'\t');
+            g_remote_failure=tab2==std::wstring::npos ? rest : rest.substr(0,tab2);
+            g_notice=tab2==std::wstring::npos ? std::wstring() : rest.substr(tab2+1);
+
+            if(before>0 && g_remote_pending==0) { g_hold_until=0; refresh(); read_profiles(); } // read the state the change made at once
             publish_view();
         }
         return TRUE;
@@ -1730,15 +1577,16 @@ static int window_main() {
         winrt::check_hresult(ui.native->get_WindowHandle(&ui.island));
         ui.root=wux::Markup::XamlReader::Load(page_xaml()).as<wux::FrameworkElement>();
         ui.nav=named<wuxc::ListView>(L"Nav"); ui.page_status=named<wuxc::StackPanel>(L"PageStatus"); ui.page_surfaces=named<wuxc::StackPanel>(L"PageSurfaces");
-        ui.cards=named<wuxc::StackPanel>(L"Cards"); ui.surface_rows=named<wuxc::StackPanel>(L"SurfaceRows");
+        ui.surface_rows=named<wuxc::StackPanel>(L"SurfaceRows");
         ui.state_dot=named<wuxc::TextBlock>(L"StateDot"); ui.state_text=named<wuxc::TextBlock>(L"StateText"); ui.state_note=named<wuxc::TextBlock>(L"StateNote");
         ui.busy=named<wuxc::TextBlock>(L"BusyText"); ui.profile_hint=named<wuxc::TextBlock>(L"ProfileHint"); ui.fps_note=named<wuxc::TextBlock>(L"FpsNote");
         ui.brand_icon=named<wuxc::Image>(L"BrandIcon");
         ui.side_startup=named<wuxc::ToggleSwitch>(L"SideStartup");
     ui.master_switch=named<wuxc::ToggleSwitch>(L"MasterSwitch");
         ui.comp_taskbar=named<wuxc::ToggleSwitch>(L"CompTaskbar"); ui.comp_notifications=named<wuxc::ToggleSwitch>(L"CompNotifications"); ui.comp_start=named<wuxc::ToggleSwitch>(L"CompStart");
-        ui.comp_taskbar_note=named<wuxc::TextBlock>(L"CompTaskbarNote"); ui.comp_notifications_note=named<wuxc::TextBlock>(L"CompNotificationsNote"); ui.comp_start_note=named<wuxc::TextBlock>(L"CompStartNote");
-        ui.retry=named<wuxc::Button>(L"RetryButton"); ui.logs=named<wuxc::Button>(L"LogsButton");
+        ui.comp_taskbar_note=named<wuxc::TextBlock>(L"CompTaskbarNote"); ui.comp_taskbar_advice=named<wuxc::TextBlock>(L"CompTaskbarAdvice"); ui.comp_notifications_note=named<wuxc::TextBlock>(L"CompNotificationsNote"); ui.comp_start_note=named<wuxc::TextBlock>(L"CompStartNote");
+        ui.retry=named<wuxc::Button>(L"RetryButton"); ui.reset=named<wuxc::Button>(L"ResetButton"); ui.logs=named<wuxc::Button>(L"LogsButton");
+        ui.reconsent_card=named<wuxc::StackPanel>(L"ReconsentCard"); ui.reconsent=named<wuxc::Button>(L"ReconsentButton"); ui.reconsent_note=named<wuxc::TextBlock>(L"ReconsentNote");
         ui.dumps=named<wuxc::Button>(L"DumpsButton"); ui.report=named<wuxc::Button>(L"ReportButton");
         ui.use=named<wuxc::Button>(L"ProfileUse"); ui.del=named<wuxc::Button>(L"ProfileDelete"); ui.save=named<wuxc::Button>(L"ProfileSave"); ui.rename=named<wuxc::Button>(L"ProfileRename");
         ui.explorer_mode=named<wuxc::ComboBox>(L"ExplorerMode"); ui.profile_box=named<wuxc::ComboBox>(L"ProfileBox");
@@ -1753,22 +1601,15 @@ static int window_main() {
         ui.look_round=named<wuxc::Button>(L"LookRound"); ui.look_classic=named<wuxc::Button>(L"LookClassic");
         ui.look_revert=named<wuxc::Button>(L"LookRevert"); ui.look_defaults=named<wuxc::Button>(L"LookDefaults");
         ui.look_save=named<wuxc::Button>(L"LookSave"); ui.look_name=named<wuxc::TextBox>(L"LookName");
-        ui.page_dwm=named<wuxc::StackPanel>(L"PageDwm"); ui.dwm_controls=named<wuxc::StackPanel>(L"DwmControls"); ui.dwm_rule_rows=named<wuxc::StackPanel>(L"DwmRuleRows");
+        ui.page_advanced=named<wuxc::StackPanel>(L"PageAdvanced");
         ui.advanced_auto_hide=named<wuxc::StackPanel>(L"AdvancedAutoHide");
-        ui.dwm_missing=named<wux::FrameworkElement>(L"DwmMissing"); ui.dwm_state=named<wuxc::TextBlock>(L"DwmState"); ui.dwm_result=named<wuxc::TextBlock>(L"DwmResult");
-        ui.dwm_details=named<wuxc::TextBlock>(L"DwmDetails"); ui.dwm_blur_value=named<wuxc::TextBlock>(L"DwmBlurValue"); ui.dwm_frost_value=named<wuxc::TextBlock>(L"DwmFrostValue");
-        ui.rule_hint=named<wuxc::TextBlock>(L"RuleHint"); ui.dwm_switch=named<wuxc::ToggleSwitch>(L"DwmSwitch"); ui.title_switch=named<wuxc::ToggleSwitch>(L"TitleSwitch");
-        ui.dwm_frost_on=named<wuxc::ToggleSwitch>(L"DwmFrostOn"); ui.dwm_blur=named<wuxc::Slider>(L"DwmBlur"); ui.dwm_frost=named<wuxc::Slider>(L"DwmFrost");
-        ui.dwm_refresh=named<wuxc::Button>(L"DwmRefresh"); ui.dwm_apply=named<wuxc::Button>(L"DwmApply"); ui.dwm_look_default=named<wuxc::Button>(L"DwmLookDefault");
-        ui.rule_add=named<wuxc::Button>(L"RuleAdd"); ui.dwm_clear_crash=named<wuxc::Button>(L"DwmClearCrash");
-        ui.rule_kind=named<wuxc::ComboBox>(L"RuleKind"); ui.rule_by=named<wuxc::ComboBox>(L"RuleBy"); ui.rule_value=named<wuxc::TextBox>(L"RuleValue");
         for(int i=0;i<6;++i) ui.pills.push_back(named<wux::FrameworkElement>((L"Pill"+std::to_wstring(i)).c_str()));
         ui.page_setup=named<wuxc::StackPanel>(L"PageSetup"); ui.page_about=named<wuxc::StackPanel>(L"PageAbout"); ui.uninstall_confirm=named<wuxc::StackPanel>(L"UninstallConfirm");
         ui.nav_setup=named<wuxc::ListViewItem>(L"NavSetup"); ui.setup_checks=named<wuxc::TextBlock>(L"SetupChecks"); ui.setup_note=named<wuxc::TextBlock>(L"SetupNote");
         ui.about_version=named<wuxc::TextBlock>(L"AboutVersion"); ui.about_builds=named<wuxc::TextBlock>(L"AboutBuilds"); ui.about_update_note=named<wuxc::TextBlock>(L"AboutUpdateNote"); ui.uninstall_note=named<wuxc::TextBlock>(L"UninstallNote");
         ui.consent_diag=named<wuxc::CheckBox>(L"ConsentDiag"); ui.consent_capture=named<wuxc::CheckBox>(L"ConsentCapture"); ui.consent_background=named<wuxc::CheckBox>(L"ConsentBackground");
         ui.consent_shell=named<wuxc::CheckBox>(L"ConsentShell"); ui.consent_flyouts=named<wuxc::CheckBox>(L"ConsentFlyouts"); ui.consent_banners=named<wuxc::CheckBox>(L"ConsentBanners");
-        ui.consent_jumplists=named<wuxc::CheckBox>(L"ConsentJumpLists"); ui.consent_dwm=named<wuxc::CheckBox>(L"ConsentDwm");
+        ui.consent_jumplists=named<wuxc::CheckBox>(L"ConsentJumpLists");
         ui.setup_fps=named<wuxc::ComboBox>(L"SetupFps"); ui.setup_shield=named<wux::FrameworkElement>(L"SetupShield");
         ui.setup_disclosure=named<wuxc::Button>(L"SetupDisclosure"); ui.setup_go=named<wuxc::Button>(L"SetupGo"); ui.setup_pwsh_download=named<wuxc::Button>(L"SetupPwshDownload"); ui.about_disclosure=named<wuxc::Button>(L"AboutDisclosure");
         ui.about_folder=named<wuxc::Button>(L"AboutFolder"); ui.about_github=named<wuxc::Button>(L"AboutGitHub"); ui.about_check_update=named<wuxc::Button>(L"AboutCheckUpdate"); ui.about_update_download=named<wuxc::Button>(L"AboutUpdateDownload"); ui.uninstall_start=named<wuxc::HyperlinkButton>(L"UninstallStart"); ui.uninstall_yes=named<wuxc::Button>(L"UninstallYes"); ui.uninstall_no=named<wuxc::Button>(L"UninstallNo");
@@ -1796,8 +1637,10 @@ static int window_main() {
         log_line(L"window: XAML failed: "+std::wstring(e.message()));
         if(IsWindow(window)) DestroyWindow(window);
     }
-    // Let XAML go (P5): every control first, then the source, then the manager.
+    // Let XAML go (P5): the page first — the preview's wallpaper and icon bitmaps live in it (2026-12-23; simplify-6) —
+    // then every control, then the source, then the manager.
     g_hwnd=nullptr; g_ui=nullptr;
+    try { if(ui.source) ui.source.Content(nullptr); } catch(...) {}
     auto source=std::move(ui.source); auto manager=std::move(ui.manager);
     ui=Ui{};
     try { if(source) source.Close(); } catch(...) {}
@@ -1830,7 +1673,7 @@ static int process_main(HINSTANCE instance) {
 static void notify_window() {
     if(g_window_process) { if(const HWND w=lg_window::g_hwnd) PostMessageW(w,lg_window::msg_view,0,0); return; }
     const HWND w=FindWindowW(L"LiquidGlassPanelWindow",nullptr); if(!w) return;
-    std::wstring text=std::to_wstring(g_pending)+L"\t"+g_last_failure+L"\t"+g_dwm_result;
+    std::wstring text=std::to_wstring(g_pending)+L"\t"+g_last_failure+L"\t"+g_notice;
     COPYDATASTRUCT data{0x4C48,DWORD(text.size()*sizeof(wchar_t)),text.data()};
     DWORD_PTR result=0; SendMessageTimeoutW(w,WM_COPYDATA,0,LPARAM(&data),SMTO_ABORTIFHUNG,1000,&result);
 }

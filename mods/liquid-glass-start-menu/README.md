@@ -12,4 +12,4 @@ must detach and recreate surfaces without stale visuals.
 The first-release gate is LG-R1 through LG-R5 plus a 2-hour soak and 100
 open/close cycles. No functional adapter exists yet. The current plan (2026-11-20), built on the
 XAML-diagnostics runtime of the taskbar, is
-docs/m3-start-and-search-plan-2026-11-20.md (development notes, not published).
+the shell glass runtime in `runtime/` (development notes, not published).

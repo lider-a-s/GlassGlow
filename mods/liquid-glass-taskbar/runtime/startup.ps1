@@ -1,4 +1,4 @@
-# Always-on, stage 2 (docs/m2-quality-and-always-on-2026-11-17.md): start the keeper at sign-in.
+# Always-on, stage 2: start the keeper at sign-in.
 # Run -Action install once with the three consent switches. That saves the consent,
 # tied to the exact build files, and puts one shortcut in the user's Startup folder. At sign-in
 # the shortcut runs -Action launch, which starts always_on.ps1 only if the consent still matches
@@ -323,6 +323,15 @@ if($Action -eq 'install'){
     Grant-LgStateAccess $StateDirectory
     New-LgStartupShortcut
     if($PanelPath){ New-LgMenuShortcut $consent.panel_path }
+    if($PanelPath){
+        # The product version beside the panel (2026-12-23; simplify-7): 玻光's own version, not the base project's VERSION.
+        $releaseRoot=Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
+        $versionSource=Join-Path $releaseRoot 'GLASSGLOW_VERSION'
+        if(Test-Path -LiteralPath $versionSource){
+            Copy-Item -LiteralPath $versionSource -Destination (Join-Path ([IO.Path]::GetDirectoryName($consent.panel_path)) 'GLASSGLOW_VERSION') -Force
+            Write-LgStartupLog "copied GLASSGLOW_VERSION next to the panel: $((Get-Content -LiteralPath $versionSource -Raw).Trim())"
+        }
+    }
     # The keeper's task is not registered here (2026-12-23): install only saves the consent. The tray panel creates the
     # task with its one administrator prompt on the first "on" and starts it with no prompt afterwards; -Action remove
     # still removes it.

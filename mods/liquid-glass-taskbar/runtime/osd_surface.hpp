@@ -1,4 +1,4 @@
-// M5 S2 (docs/m5-s2-winx-osd-2026-11-23.md): glass behind the volume (and brightness) OSD.
+// M5 S2: glass behind the volume (and brightness) OSD.
 // The OSD is an island of its own thread in Explorer (XamlExplorerHostIslandWindow, 234x62 DIP),
 // made at its first showing and kept, its window hidden between showings:
 //   HWConfirmatorUI.ConfirmatorHostControl > Canvas #ConfirmatorFrameCanvas > Grid

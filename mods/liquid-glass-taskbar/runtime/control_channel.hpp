@@ -2,6 +2,7 @@
 #pragma once
 #include <windows.h>
 #include <string>
+#include <vector>
 #include <stdexcept>
 #include <cstdint>
 #include "timing_summary.hpp"
@@ -45,14 +46,14 @@ struct alignas(8) ChannelData {
     // %TEMP%\LiquidGlass-snapshot-<request>.bmp and sets done to the request it served.
     volatile LONG snapshot_request{},snapshot_done{};
     // Channel 12: the TAP released its diagnostics references after every taskbar bound
-    // (docs/memory-retention-mechanism-2026-11-07.md); after that it cannot rebind, so a removed
+    // (channel 12); after that it cannot rebind, so a removed
     // root or a changed taskbar set ends the session with rebind_required for the host.
     volatile LONG diagnostics_released{},rebind_required{};
     // Test hook (`--command S rebind-test`): after the release, treat the next topology check as
     // a lost root, so the end-and-relaunch path can be exercised without a display change.
     volatile LONG rebind_test{};
     // Channel 13: quality profile as requested and as in force, the frame cap in force, and
-    // whether the machine is on battery (docs/m2-quality-and-always-on-2026-11-17.md).
+    // whether the machine is on battery.
     volatile LONG quality_requested{},quality_active{},fps_active{},on_battery{};
     // Cost of the runtime's own work on the taskbar's UI thread: number of ticks, thread cycles
     // spent inside them, and the cycle counter's rate, so that cycles / rate is CPU seconds.
@@ -118,13 +119,18 @@ public:
     Channel(std::wstring const& id,bool create,DWORD target=0):mapping_(nullptr) {
         try {
             const auto key=name(id);
+            // Objects with the default security (2026-12-23; simplify-8): the DACL/limited-token attempt of simplify-7 could
+            // not beat the integrity label on this machine (measured: FILE_MAP_ALL_ACCESS always ERROR_ACCESS_DENIED from an
+            // ordinary process, SECTION_MAP_READ fine), and the master switch no longer needs the write: the panel writes
+            // %LOCALAPPDATA%\GlassGlow\enabled.txt and this host commits it. Default creation is what the code did before.
             if(create) { mapping_=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(ChannelData),key.c_str());
                 if(!mapping_ || GetLastError()==ERROR_ALREADY_EXISTS) throw std::runtime_error("session already exists or inaccessible"); }
             else mapping_=OpenFileMappingW(FILE_MAP_ALL_ACCESS,FALSE,key.c_str());
             if(!mapping_) throw std::runtime_error("session not found");
             data_=static_cast<ChannelData*>(MapViewOfFile(mapping_,FILE_MAP_ALL_ACCESS,0,0,sizeof(ChannelData)));
             if(!data_) throw std::runtime_error("session mapping failed");
-            mutex_=CreateMutexW(nullptr,FALSE,(key+L".commands").c_str()); if(!mutex_) throw std::runtime_error("command mutex failed");
+            mutex_=CreateMutexW(nullptr,FALSE,(key+L".commands").c_str());
+            if(!mutex_) throw std::runtime_error("command mutex failed");
             if(create) {
                 HANDLE host=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,target);
                 if(!host) throw std::runtime_error("target identity inaccessible");

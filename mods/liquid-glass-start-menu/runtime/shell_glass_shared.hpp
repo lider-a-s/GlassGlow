@@ -1,4 +1,4 @@
-// Shell glass for Start and Search (M3, docs/m3-start-and-search-plan-2026-11-20.md): what the
+// Shell glass for Start and Search (M3): what the
 // host (shell_glass_host.exe, medium integrity) and the TAP inside the shell host
 // (shell_glass_tap.dll) share. The channel is an unnamed section the host duplicates into the
 // shell host together with an event and the composition surface handle (S2, S3); their values and

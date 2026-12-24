@@ -197,7 +197,7 @@ backing opacity, blur, and local contrast. See [Configuration](configuration.md)
 - a project-owned service, startup task, watchdog, or scheduled task. One
   exception, approved on 2026-11-16: the local Taskbar runtime has
   a keeper script that the user starts by hand and that restarts an ended
-  session (`docs/m2-quality-and-always-on-2026-11-17.md`). It installs nothing
+  session. It installs nothing
   and does not survive sign-out;
 - multi-GPU rendering, complete HDR, or Remote Desktop support;
 - ARM64 packages, although periodic ARM64 cross-compilation is required; and

@@ -1,9 +1,6 @@
 add_library(
   liquid_glass_taskbar_model
   STATIC
-  src/adapter.cpp
-  src/build_profiles.cpp
-  src/settings.cpp
   src/snapshot_queue.cpp
   src/surface_model.cpp
 )

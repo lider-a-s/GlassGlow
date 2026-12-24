@@ -1,6 +1,6 @@
 #Requires -Version 7
 <#
-The public source export (docs/release-review-2026-12-04.md, L1). Takes the allowlisted files of one commit (never
+The public source export. Takes the allowlisted files of one commit (never
 the working tree, never the history) into out/release/<version>/source, then searches every exported text file for
 what must not be published. Any finding fails the export; nothing is published by this script.
 
@@ -37,7 +37,6 @@ try {
     # The tray panel's spikes/ (the XAML islands spike and the icon drafts of 0.2.1's S2 and S3) are development only.
     $exclude = @(
         'mods/liquid-glass-taskbar/experiments/', 'mods/liquid-glass-panel/spikes/',
-        'mods/liquid-glass-taskbar/runtime/build-own-vector.ps1', # a test-only build that no longer compiles
         'tools/toolchain.local.json', 'tools/release/scrub.local.txt')
     $keep = @('mods/liquid-glass-taskbar/experiments/pacing/bounded_credit_pacer.hpp')
 

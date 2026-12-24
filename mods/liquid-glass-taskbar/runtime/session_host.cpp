@@ -64,17 +64,21 @@ static constexpr unsigned diag_name_count=8;
 static std::filesystem::path diag_name_counter_path() {
     const auto base=data_path(); return base.empty() ? base : base/L"always-on"/L"diag-name-counter.txt";
 }
-static unsigned load_diag_name_index() {
+static unsigned load_diag_name_index(uint64_t target_start) {
     const auto path=diag_name_counter_path(); if(path.empty()) return 1;
     std::ifstream in(path,std::ios::binary); if(!in) return 1;
-    unsigned value=0; in>>value; if(!in) return 1;
+    unsigned value=0; uint64_t stamp=0; in>>value>>stamp; if(!in) return 1;
+    // The counter belongs to one Explorer process (2026-12-23; simplify-8): a name's connection is consumed in the process
+    // that answered it, so a restarted Explorer starts again at name 1 — measured: after a restart name 2 answered
+    // ERROR_NOT_FOUND until Task View had been opened, while name 1 was fine.
+    if(stamp!=target_start) return 1;
     return value>=1 && value<=diag_name_count ? value : 1;
 }
-static void save_diag_name_index(unsigned value) {
+static void save_diag_name_index(unsigned value,uint64_t target_start) {
     const auto path=diag_name_counter_path(); if(path.empty()) return;
     std::error_code error; std::filesystem::create_directories(path.parent_path(),error);
     std::ofstream out(path,std::ios::binary|std::ios::trunc); if(!out) return;
-    out<<value;
+    out<<value<<' '<<target_start;
 }
 static std::string diag_name(unsigned index) { return "VisualDiagConnection"+std::to_string(index); }
 // ---- A hang of the taskbar's thread (2026-12-04): the thread stopped as the Win+Space switcher opened, and Windows
@@ -486,7 +490,7 @@ int wmain(int argc,wchar_t** argv) {
             std::cerr<<"usage: --run PID DLL SESSION SECONDS --exclusive-diagnostics-owner | --owned-lease SESSION TARGET_PID SECONDS | --command SESSION status|enable|disable|revoke-consent|retry|fps|stop|style|style-show|quality|backdrop|style-profile|surfaces|stall-test|hang-dump-test | --style-profile list|show|save|use|delete|rename | --surfaces [KEY=on|off ...] | --style [key=value ...]\n"; return 2;
         }
         const auto pid=number(argv[owned ? 3 : 2]); const auto seconds=number(argv[owned ? 4 : 5]);
-        // SECONDS 0: no time limit (always-on, docs/m2-quality-and-always-on-2026-11-17.md). The
+        // SECONDS 0: no time limit (always-on). The
         // session then ends on a stop command, on the target's exit, or when the runtime
         // unsubscribes; the owner-heartbeat rule is unchanged. Production native sessions only.
         const bool unbounded=native && !native_credit && seconds==0;
@@ -515,7 +519,7 @@ int wmain(int argc,wchar_t** argv) {
             InterlockedIncrement(&data.connections);
             // Names from the persisted counter, each logged; a consumed name answers ERROR_NOT_FOUND and
             // the next one is tried in the same process (simplify-4).
-            HRESULT result=E_FAIL; unsigned index=load_diag_name_index(); bool tried[diag_name_count+1]{};
+            HRESULT result=E_FAIL; unsigned index=load_diag_name_index(uint64_t(data.target_start)); bool tried[diag_name_count+1]{};
             for(unsigned step=0;step<diag_name_count;++step) {
                 if(index<1 || index>diag_name_count) index=1;
                 if(tried[index]) break;
@@ -523,7 +527,7 @@ int wmain(int argc,wchar_t** argv) {
                 const auto text=diag_name(index); const std::wstring name(text.begin(),text.end());
                 result=initialize(name.c_str(),pid,L"",argv[3],runtime_clsid,id.c_str());
                 std::cout<<"initialize_try name="<<text<<" result="<<result<<'\n';
-                if(SUCCEEDED(result)) { save_diag_name_index(index>=diag_name_count ? 1 : index+1); break; }
+                if(SUCCEEDED(result)) { save_diag_name_index(index>=diag_name_count ? 1 : index+1,uint64_t(data.target_start)); break; }
                 if(result!=HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) break;
                 index=index>=diag_name_count ? 1 : index+1;
             }

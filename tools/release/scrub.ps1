@@ -1,4 +1,4 @@
-# The scrub (docs/release-review-2026-12-04.md, L1): what must not be published, searched for in a folder about to
+# The scrub: what must not be published, searched for in a folder about to
 # be released. Dot-sourced by export.ps1 (the public source) and build.ps1 (the release zip).
 #
 # Searched for:

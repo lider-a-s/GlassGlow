@@ -1,6 +1,6 @@
 #Requires -Version 7
 <#
-The release build (docs/release-review-2026-12-04.md, "The build"). From a clean commit (it refuses a tree with
+The release build. From a clean commit (it refuses a tree with
 changes unless -AllowDirty, which marks the result as not releasable), it:
    1. builds the taskbar runtime (-Flyouts -NoDebugLayer), the shell glass against it and the tray panel, each with
     this toolchain's compiler (tools/toolchain.ps1);

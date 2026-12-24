@@ -1,4 +1,4 @@
-// M5 S2 (docs/m5-s2-winx-osd-2026-11-23.md): glass behind the Win+X menu, and so behind any XAML
+// M5 S2: glass behind the Win+X menu, and so behind any XAML
 // menu the taskbar's thread shows in a windowed popup (its submenus too).
 // The Win+X menu is a MenuFlyout of the taskbar's own thread, shown in a windowed popup
 // (Xaml_WindowedPopupClass, 283x941 px at 125 %) that is an open popup of the taskbar's XamlRoot:

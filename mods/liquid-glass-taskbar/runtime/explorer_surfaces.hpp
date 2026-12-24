@@ -1,4 +1,4 @@
-// M5 S5 (docs/m5-s5-rules-rollback-2026-11-24.md): the Explorer surfaces of M5 (the Win+X menu,
+// M5 S5: the Explorer surfaces of M5 (the Win+X menu,
 // the volume OSD, Snap layouts, Snap Assist, the taskbar's tooltips), each a family of its own:
 // - its own switch: `--command S surfaces KEY=on|off` (style.ps1 surfaces), saved for the next
 //   session; a family switched off gives everything back as at a session's end (its style hook,

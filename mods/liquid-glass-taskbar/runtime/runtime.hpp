@@ -85,6 +85,7 @@ class Runtime {
     // The saved style the panel writes (2026-12-23): its stamp, when it was last checked, and whether the look the
     // session started with has been taken as seen already.
     uint64_t style_file_stamp_{},style_file_check_{}; bool style_file_seen_{};
+    uint64_t switch_stamp_{},switch_check_{};
     // Quality profile: the style as requested, the cap in force (0: the session's own), and the
     // inputs that are read every two seconds (battery, display refresh).
     lg_style::GlassStyle requested_style_{}; unsigned profile_fps_{}; lg_style::Quality active_quality_{lg_style::Quality::custom};
@@ -417,6 +418,35 @@ private:
         requested_style_=lg_style::normalize(style); style_known_=false;
         try { channel_.write_style(requested_style_); } catch(...) {}
     }
+    // The master switch as a file (2026-12-23; simplify-8): the panel runs with the user's ordinary rights and is refused
+    // the session's write (measured: FILE_MAP_ALL_ACCESS ERROR_ACCESS_DENIED, read fine), so it writes
+    // %LOCALAPPDATA%\GlassGlow\enabled.txt ("on" or "off"). Same shape as watch_style_file: stat every 250 ms, read only on
+    // change, and commit exactly what channel's enable/disable commits. The file states what the panel wants, so it is
+    // applied whenever it differs from the session's own switch — a file left at off across a session restart still counts.
+    void watch_enabled_file() {
+        const auto now=GetTickCount64();
+        if(now-switch_check_<250) return; switch_check_=now;
+        wchar_t base[MAX_PATH]{}; const auto length=GetEnvironmentVariableW(L"LOCALAPPDATA",base,MAX_PATH);
+        if(!length || length>=MAX_PATH) return;
+        const std::wstring path=std::wstring(base)+L"\\GlassGlow\\enabled.txt";
+        WIN32_FILE_ATTRIBUTE_DATA info{};
+        if(!GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&info)) return;
+        const uint64_t stamp=(uint64_t(info.ftLastWriteTime.dwHighDateTime)<<32|info.ftLastWriteTime.dwLowDateTime)^(uint64_t(info.nFileSizeLow)<<3);
+        if(stamp==switch_stamp_) return; switch_stamp_=stamp;
+        const HANDLE file=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(file==INVALID_HANDLE_VALUE) return;
+        char text[32]{}; DWORD got=0; ReadFile(file,text,sizeof(text)-1,&got,nullptr); CloseHandle(file);
+        const std::string wanted(text,got);
+        const bool on=wanted.rfind("on",0)==0, off=wanted.rfind("off",0)==0;
+        if(!on && !off) return;
+        if(bool(read32(channel_.data().enabled))==on) return;
+        try {
+            channel_.write(on,on ? true : bool(read32(channel_.data().consent)),unsigned(read32(channel_.data().fps)),false,false);
+#ifdef LG_RUNTIME_FLYOUTS
+            lg_flyout::log(L"enabled_file applied="+(on ? std::wstring(L"1") : std::wstring(L"0"))+L"\n");
+#endif
+        } catch(...) {}
+    }
     void tick_body() {
 #ifdef LG_RUNTIME_FLYOUTS
         if(!border_logged_) { wchar_t row[120]{}; if(lg_live::border_answer(row,std::size(row))) { border_logged_=true; lg_flyout::log(std::wstring(row)+L"\n"); } }
@@ -438,6 +468,7 @@ private:
               if(channel_.read_style(style,style_revision) && style_revision!=style_revision_) {
                   style_revision_=style_revision; requested_style_=style; style_known_=false; } }
             watch_style_file();
+            watch_enabled_file();
             resolve_quality();
             TaskbarSurface::snapshot_request=read32(channel_.data().snapshot_request);
             InterlockedExchange(&channel_.data().snapshot_done,TaskbarSurface::snapshot_done);

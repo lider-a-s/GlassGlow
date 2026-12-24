@@ -1,4 +1,4 @@
-// M5b S4 (docs/m5b-s4-tooltips-2026-11-24.md): glass behind File Explorer's tooltips, which are
+// M5b S4: glass behind File Explorer's tooltips, which are
 // WinUI 3 (Microsoft.UI.Xaml) ToolTips in windowed popups (Microsoft.UI.Content.PopupWindowSiteBridge,
 // 159-262 x 52-53 px at 125 %, shown about 600 ms after the hover: S1).
 // A ToolTip's template is ToolTip > ContentPresenter #LayoutRoot > TextBlock (S2): no panel a

@@ -1,4 +1,4 @@
-# Glass style, style profiles and backdrop for the running taskbar (docs/m2-style-profiles-and-backdrop-2026-11-20.md).
+# Glass style, style profiles and backdrop for the running taskbar.
 # Finds the always-on keeper's session by itself; with no session running, profile commands work
 # on the saved style, which the next session starts with.
 #

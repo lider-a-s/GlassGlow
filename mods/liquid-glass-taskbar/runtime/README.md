@@ -32,7 +32,7 @@ activation; brief reveals restart the interval. A hide observed inside surface
 tick also suspends and resets that interval. Genuine faults remain latched and
 revoked consent prevents reactivation. Unknown geometry fails closed.
 
-Use `control.ps1 -Action start -AutoHideExperiment` with this separate build,
+Use `run.ps1 -AutoHideExperiment -Run` with this separate build,
 the existing explicit consent switches, and at most 120 seconds. Scope is never
 saved. The runner rejects combined dual/profile, normal toggle/steady modes and
 the long validation suite; native acceptance needs a separate visibility/frame/
@@ -165,31 +165,25 @@ build paths cannot be loaded into the same host; restart before upgrading.
 and memory tradeoff. This removes the observed +4 handles per whole session in
 owned controls, but private-memory and physical-reset acceptance remain open.
 
-`control.ps1` adds a local preview entry point. `-Action settings` reads inert
-defaults; `-Action save -FramesPerSecond 60 -Seconds 3600` atomically saves only
-those preferences. Unknown fields/versions and malformed files are rejected.
-`control.ps1` never persists consent, automatic startup, diagnostics ownership or
-enabled state. The one exception is `startup.ps1 -Action install` (always-on
-stage 2), run manually. It saves the three consents tied to one
-build's file hashes and places one Startup-folder shortcut; `-Action remove`
+`startup.ps1 -Action install` (always-on stage 2), run manually, is the one
+command that saves state: the three consents tied to one build's file hashes,
+and one Startup-folder shortcut; `-Action remove`
 deletes both. The shortcut runs Windows PowerShell, which finds PowerShell 7 at
 each sign-in and hands it the launch: the first `pwsh.exe` on PATH, else
 `%ProgramFiles%\PowerShell\7`, else the copy that ran the install if it is still there.
-Files default to `%LOCALAPPDATA%/LiquidGlassTaskbar/`; tests use their own directories.
 This is a development CLI, not the future installed Mod UI.
 
-`-Action start -RuntimeDirectory $build` requires the same three explicit runtime
-consent/ownership switches as `run.ps1`. Keep that console open. From another
-console, use the same build and `-Action status|disable|enable|revoke-consent|retry|stop`.
-Enable again requires `-AllowWholeTaskbarCaptureExclusion`. The command entry
-verifies controller PID/start time and helper hash; it never executes a helper
-path read from the state file. Successful cleanup removes its session state.
-Controller target loss exits promptly without fabricating an Unadvise result.
+`run.ps1 -RuntimeDirectory $build -Run` requires the same three explicit runtime
+consent/ownership switches. Keep that console open. From another console, use the
+same build's session host commands (status|disable|enable|stop). Enable again requires `-AllowWholeTaskbarCaptureExclusion`.
+The command entry verifies controller PID/start time and helper hash; it never
+executes a helper path read from the state file. Successful cleanup removes its
+session state. Controller target loss exits promptly without fabricating an Unadvise result.
 
 For the separate dual-display build, pass `-DualDisplayExperiment` to
-`control.ps1 -Action start`. This automatically requests per-slot steady-progress
-checks and requires a saved or explicitly overridden duration of 30..120 seconds.
-The default 3600-second preference is rejected before admission. The experiment
+`run.ps1 -Run`. This automatically requests per-slot steady-progress checks and
+requires a duration of 30..120 seconds; a longer one is rejected before
+admission. The experiment
 flag and consent are never saved; each start must explicitly supply them. The
 runner still checks that the build's dual-display flag matches the invocation.
 
@@ -514,7 +508,7 @@ existing explicit diagnostics/background/capture consent. Scope combinations
 with auto-hide, dual display, control cycling, owner-loss or longer sessions are
 rejected. Latest-capture remains excluded; the separately selected pending-frame
 variant below uses channel 7. All identity, foreign-consumer and cleanup guards remain in force.
-Ordinary `control.ps1` saved settings and starts continue to accept only 30/60;
+Ordinary starts continue to accept only 30/60;
 experimental caps cannot be saved or silently carried into later sessions.
 Use the matching helper for status/disable/stop on an active experiment.
 Neither an accepted command nor a passing model constitutes real high-refresh

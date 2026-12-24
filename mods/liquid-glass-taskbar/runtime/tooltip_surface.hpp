@@ -1,4 +1,4 @@
-// M5 S4 (docs/m5-s4-tooltips-2026-11-24.md): glass behind the taskbar's tooltips, and since 2026-12-02 the
+// M5 S4: glass behind the taskbar's tooltips, and since 2026-12-02 the
 // tray overflow flyout's (its own island on the same thread; see Manager::read_overflow).
 // A taskbar tooltip is a ToolTip of the taskbar's own thread, an open popup of the taskbar's
 // XamlRoot shown in a small windowed popup (Xaml_WindowedPopupClass, 164x52 px for a card of

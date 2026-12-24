@@ -7,7 +7,7 @@
 //     glass's (shell-glass\state.json), watched with ReadDirectoryChangesW and read again every 5 s;
 //   - the running session's control channel, read-only (P3; control_channel.hpp, whose version check keeps the panel off
 //     a channel of another layout);
-//   - the DWM adapter's events (Local\LiquidGlassDwm.Refresh and .Blind).
+//   - the running session's control channel only; the panel needs no other adapter.
 // It changes things only through the existing commands, on a worker thread: session_host.exe --command (the running
 // session), session_host.exe --style / --style-profile (the saved style, while paused: P1), always_on.ps1 and
 // startup.ps1 (pause, resume, start at sign-in on and off: P4).
@@ -15,11 +15,11 @@
 //   GlassGlow.exe [--sign-in]              the tray icon (one per user session). With nothing set up, a first start opens
 //                                         the window on its Set up page (D5). --sign-in: started by startup.ps1 launch
 //                                         at sign-in, after its hash check (S7); a second one exits without a word.
-//   GlassGlow.exe --do COMMAND [ARG]       sent to the running panel: open, menu, pause, resume, profile NAME,
+//   GlassGlow.exe --do COMMAND [ARG]       sent to the running panel: open, menu, pause, resume, reset, profile NAME,
 //                                         backdrop auto|live|still, signin on|off, refresh, quit; the window's
-//                                         commands (S4 to S6): close, surface, style, look KEY=VALUE ..., dwm ...,
+//                                         commands (S4 to S6): close, surface, style, look KEY=VALUE ...,
 //                                         profile-save, profile-rename, profile-delete, retry, logs, dumps, report;
-//                                         S7: setup fps=N shell=0|1 flyouts=0|1 banners=0|1 jumplists=0|1 dwm=0|1,
+//                                         S7: setup fps=N shell=0|1 flyouts=0|1 banners=0|1 jumplists=0|1,
 //                                         remove, disclosure, folder
 // The panel writes %LOCALAPPDATA%\GlassGlow\panel-log.txt.
 #include <windows.h>
@@ -28,6 +28,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <tlhelp32.h>
+#include <winternl.h>
 #include <knownfolders.h>
 #include <commctrl.h>
 #include <unknwn.h>
@@ -128,11 +129,6 @@ static bool process_is(DWORD pid,std::wstring const& started) {
     const uint64_t want=parse_utc(started);
     return running && want && (start>want ? start-want : want-start)<=10000; // within 1 ms
 }
-static bool event_exists(wchar_t const* name,bool* set=nullptr) {
-    const HANDLE e=OpenEventW(SYNCHRONIZE,FALSE,name); if(!e) return false;
-    if(set) *set=WaitForSingleObject(e,0)==WAIT_OBJECT_0;
-    CloseHandle(e); return true;
-}
 static std::wstring known_folder(KNOWNFOLDERID const& id) {
     PWSTR path=nullptr; std::wstring out;
     if(SUCCEEDED(SHGetKnownFolderPath(id,0,nullptr,&path))) out=path;
@@ -143,7 +139,7 @@ static std::wstring known_folder(KNOWNFOLDERID const& id) {
 enum class IconState { off, starting, on, paused, attention };
 struct Profile { std::wstring name; bool builtin{},active{},modified{}; };
 struct State {
-    bool consent{}, dwm_installed{}, shortcut{};
+    bool consent{}, shortcut{};
     bool keeper_alive{}; std::wstring phase, reason, runtime_dir, consent_runtime_dir, keeper_updated;
     bool enabled{true}; // the live session's rendering switch: master OFF disables it and leaves the session up (2026-12-23)
     int sessions{}, early_ends{}, consent_fps{};
@@ -159,11 +155,9 @@ struct State {
     std::vector<std::wstring> shell_last;                           // each host's last reason, in the same order
     bool shell_supervisor{};
     bool shell_search{}, shell_banners{}, shell_jumplists{}; // optional shell targets from shell-targets.txt
-    bool dwm_on{true}, dwm_in{}, dwm_blind{}, title_bars{true};
-    // The DWM page (S6): the fake glass's look and rules as saved (dwm-look.txt, dwm-rules.txt), and its helper.
-    std::wstring dwm_blur, dwm_frost; std::vector<std::wstring> dwm_rules; bool dwm_helper{};
     // The About page (S7): what the consent names.
-    std::wstring consent_shell_dir, consent_dwm_dir, consent_panel;
+    std::wstring consent_shell_dir, consent_panel, consent_panel_sha;
+    bool reconsent{}; // the consent names another panel binary: the home page offers the one button that syncs it
     IconState icon{IconState::off}; std::wstring tip, note;
     std::wstring session_host() const {
         const auto& dir=keeper_alive && !runtime_dir.empty() ? runtime_dir : consent_runtime_dir;
@@ -197,42 +191,85 @@ static void saved_surfaces(LONG& off,LONG& fake) {
     }
 }
 
-static bool process_running(wchar_t const* name) {
-    const HANDLE snap=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0); if(snap==INVALID_HANDLE_VALUE) return false;
-    PROCESSENTRY32W e{}; e.dwSize=sizeof(e); bool found=false;
-    for(BOOL more=Process32FirstW(snap,&e);more && !found;more=Process32NextW(snap,&e)) found=_wcsicmp(e.szExeFile,name)==0;
-    CloseHandle(snap); return found;
+// ---- The master switch is one file (2026-12-24; simplify-11)
+// The switch the runtime watches, %LOCALAPPDATA%\GlassGlow\enabled.txt ("on" or "off"), read here and nowhere else. The
+// live channel's own enabled word was a second source: on a machine whose injection is gone there is no channel, so the
+// panel read "enabled" while the taskbar was native and the home row claimed running.
+static std::wstring switch_file_path() {
+    std::wstring root=g_state_dir; const auto slash=root.rfind(L'\\'); if(slash!=std::wstring::npos) root.resize(slash);
+    return root+L"\\enabled.txt";
 }
-// The DWM fake glass's saved look and rules, read as dwm_startup.ps1 reads them: blur 1 to 29, frost 1 to 16 or off;
-// a rule is "except|take exe=|class=|package=VALUE".
-static void read_dwm_files(State& s) {
-    const auto look=widen(read_file(g_data+L"\\dwm-look.txt"));
-    for(size_t start=0;start<look.size();) {
-        auto end=look.find_first_of(L"\r\n",start); if(end==std::wstring::npos) end=look.size();
-        const auto line=look.substr(start,end-start); start=end+1;
-        wchar_t* stop{}; const double v=line.size()>5 ? std::wcstod(line.c_str()+(line.rfind(L"blur=",0)==0 ? 5 : 6),&stop) : 0;
-        const bool number=stop && !*stop;
-        if(line.rfind(L"blur=",0)==0 && number && v>=1 && v<30) s.dwm_blur=line.substr(5);
-        else if(line==L"frost=off" || (line.rfind(L"frost=",0)==0 && number && v>=1 && v<=16)) s.dwm_frost=line.substr(6);
+static bool switch_file_on() {
+    const auto text=read_file(switch_file_path());
+    std::wstring value(text.begin(),text.end());
+    while(!value.empty() && (value.back()==L'\n' || value.back()==L'\r' || value.back()==L' ')) value.pop_back();
+    if(value.empty()) return true; // no file yet: the same default the runtime starts with
+    return value!=L"off";
+}
+// One predicate for the home row, the tray and the switch (2026-12-24; simplify-11): running needs the keeper up, the
+// switch file on and the keeper's own phase at session. Everything else is paused, and the row says why.
+static bool glass_running(State const& s) { return s.consent && s.keeper_alive && s.enabled && s.phase==L"session"; }
+
+// ---- The consent names the binary's hash (2026-12-24; simplify-12)
+// startup.ps1 records this panel's SHA-256 in consent.json and refuses to launch a panel whose hash no longer matches, so a
+// replaced binary only showed up at the next sign-in (and the Set up page that could sync it is hidden once a consent
+// exists). The panel now compares its own file's hash with the consent's and, while they differ, the home page offers one
+// button that reruns the same install the Set up page runs, with the values the consent already holds. One source: the
+// hash of the file on disk, read once per run (a running image cannot be replaced while it runs).
+static std::wstring module_path() { wchar_t exe[MAX_PATH]{}; GetModuleFileNameW(nullptr,exe,MAX_PATH); return exe; }
+static std::wstring sha256_file_hex(std::wstring const& path) {
+    const HANDLE f=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,0,nullptr);
+    if(f==INVALID_HANDLE_VALUE) { log_line(L"reconsent: cannot read the panel file to hash it"); return {}; }
+    LARGE_INTEGER size{}; std::string data;
+    if(GetFileSizeEx(f,&size) && size.QuadPart>0 && size.QuadPart<=(64ll<<20)) {
+        data.resize(size_t(size.QuadPart)); DWORD read{};
+        if(!ReadFile(f,data.data(),DWORD(data.size()),&read,nullptr) || read!=data.size()) data.clear();
     }
-    const auto rules=widen(read_file(g_data+L"\\dwm-rules.txt"));
-    for(size_t start=0;start<rules.size();) {
-        auto end=rules.find_first_of(L"\r\n",start); if(end==std::wstring::npos) end=rules.size();
-        auto line=rules.substr(start,end-start); start=end+1;
-        while(!line.empty() && (line.front()==L' ' || line.front()==L'\t')) line.erase(0,1);
-        while(!line.empty() && (line.back()==L' ' || line.back()==L'\t')) line.pop_back();
-        if(line.rfind(L"except ",0)==0 || line.rfind(L"take ",0)==0) s.dwm_rules.push_back(line);
+    CloseHandle(f);
+    if(data.empty()) { log_line(L"reconsent: the panel file came back empty"); return {}; }
+    unsigned char digest[32]{};
+    BCRYPT_ALG_HANDLE sha256{};
+    if(BCryptOpenAlgorithmProvider(&sha256,BCRYPT_SHA256_ALGORITHM,nullptr,0)!=0) { log_line(L"reconsent: SHA-256 provider did not open"); return {}; }
+    const NTSTATUS status=BCryptHash(sha256,nullptr,0,reinterpret_cast<PUCHAR>(data.data()),ULONG(data.size()),digest,32);
+    BCryptCloseAlgorithmProvider(sha256,0);
+    if(status!=0) { log_line(L"reconsent: SHA-256 failed"); return {}; }
+    static wchar_t const* const digits=L"0123456789ABCDEF"; std::wstring out; out.reserve(64);
+    for(auto byte:digest) { out+=digits[byte>>4]; out+=digits[byte&15]; }
+    return out;
+}
+static bool same_hash(std::wstring const& a,std::wstring const& b) {
+    if(a.empty() || a.size()!=b.size()) return false;
+    for(size_t i=0;i<a.size();++i) if(towupper(a[i])!=towupper(b[i])) return false;
+    return true;
+}
+static std::wstring g_self_sha; // this panel's own hash, read once (read_state fills it in both modes)
+// Which build this panel is (2026-12-24; simplify-21): the first eight hex digits of this exe's own hash, so a start can tell
+// a running panel of another build apart from itself. The version string cannot do it: every build of a release carries the
+// the same version number, and the exe's own bytes are what actually changed. The hash is read once, before the hash is needed for the
+// consent comparison, and an older panel does not answer this question at all — that is what tells a pre-hand-over build.
+static unsigned long long panel_build_id() {
+    if(g_self_sha.empty()) g_self_sha=sha256_file_hex(module_path());
+    unsigned long long id=0;
+    for(size_t i=0;i<8 && i<g_self_sha.size();++i) {
+        const wchar_t c=g_self_sha[i];
+        const unsigned digit=c>=L'0' && c<=L'9' ? unsigned(c-L'0') : c>=L'a' && c<=L'f' ? unsigned(c-L'a'+10) : c>=L'A' && c<=L'F' ? unsigned(c-L'A'+10) : 0u;
+        id=(id<<4)|digit;
     }
-    s.dwm_helper=process_running(L"lg_backdrop_helper.exe");
+    return id;
 }
 
 static State read_state() {
     State s;
     const auto consent=read_json(g_state_dir+L"\\consent.json");
     s.consent=consent && jnum(consent,L"schema")==1;
-    if(s.consent) { s.consent_runtime_dir=jstr(consent,L"runtime_directory"); s.dwm_installed=jbool(consent,L"dwm_fake_glass"); s.consent_fps=int(jnum(consent,L"frames_per_second"));
-        s.consent_shell_dir=jbool(consent,L"shell_glass") ? jstr(consent,L"shell_glass_directory") : std::wstring(); s.consent_dwm_dir=jstr(consent,L"dwm_directory"); s.consent_panel=jstr(consent,L"panel_path"); }
+    if(s.consent) { s.consent_runtime_dir=jstr(consent,L"runtime_directory"); s.consent_fps=int(jnum(consent,L"frames_per_second"));
+        s.consent_shell_dir=jbool(consent,L"shell_glass") ? jstr(consent,L"shell_glass_directory") : std::wstring(); s.consent_panel=jstr(consent,L"panel_path");
+        s.consent_panel_sha=jstr(consent,L"panel_sha256"); }
     s.shortcut=exists(known_folder(FOLDERID_Startup)+L"\\玻光 GlassGlow 任务栏.lnk");
+    s.enabled=switch_file_on(); // the switch, from its one file (simplify-11)
+    // The consent names a hash; this panel is a file (simplify-12). While the two differ the home page offers one button.
+    if(g_self_sha.empty()) g_self_sha=sha256_file_hex(module_path());
+    s.reconsent=s.consent && !g_self_sha.empty() && !same_hash(s.consent_panel_sha,g_self_sha);
     const auto keeper=read_json(g_state_dir+L"\\state.json");
     if(keeper) {
         s.phase=jstr(keeper,L"phase"); s.reason=jstr(keeper,L"last_reason"); s.runtime_dir=jstr(keeper,L"runtime_directory");
@@ -252,7 +289,6 @@ static State read_state() {
     if(g_channel && g_channel->owner_alive()) {
         auto& d=g_channel->data(); s.live=true;
         s.presents=lg_runtime::read32(d.presents); s.refused=lg_runtime::read32(d.surfaces_refused);
-        s.enabled=lg_runtime::read32(d.enabled)!=0;
         s.faulted=lg_runtime::read32(d.surfaces_faulted); s.surfaces_off=lg_runtime::read32(d.surfaces_off); s.surfaces_fake=lg_runtime::read32(d.surfaces_fake);
         s.fps_active=lg_runtime::read32(d.fps_active); s.on_battery=lg_runtime::read32(d.on_battery); s.backdrop_still=lg_runtime::read32(d.backdrop_still);
         s.display_virtual=lg_runtime::read32(d.display_virtual); s.remote_session=lg_runtime::read32(d.remote_session);
@@ -284,29 +320,21 @@ static State read_state() {
                 s.shell_hosts.emplace_back(std::wstring(kv.Key()),jstr(h,L"phase")); s.shell_last.push_back(jstr(h,L"last_reason"));
             }
     }
-    const auto dwm=read_file(g_data+L"\\dwm.txt"); s.dwm_on=dwm.find("on")!=std::string::npos && dwm.find("off")==std::string::npos;
-    const auto titles=read_file(g_data+L"\\dwm-title-bars.txt"); s.title_bars=titles.find("on")!=std::string::npos && titles.find("off")==std::string::npos;
-    s.dwm_in=event_exists(L"Local\\LiquidGlassDwm.Refresh"); event_exists(L"Local\\LiquidGlassDwm.Blind",&s.dwm_blind);
-    // The window glass part is not part of this release (2026-12-23): nothing to pin.
-    read_dwm_files(s);
     // The icon's state (tray-panel-s1, section 2).
     if(s.keeper_alive) g_sign_in_until=0;
     if(!s.consent) { s.icon=IconState::off; s.tip=lg_text::tip_not_set_up; }
     else if(s.keeper_alive) {
-        bool starting=!(s.phase==L"session" && s.live && s.presents>0);
-        for(auto const& [name,phase]:s.shell_hosts) if(phase==L"starting" || phase==L"waiting") starting=true;
         std::wstring problem;
         if(s.faulted) problem=first_family(s.faulted)+lg_text::faulted;
         else if(s.refused) problem=first_family(s.refused)+lg_text::refused;
         for(auto const& [name,phase]:s.shell_hosts) if(problem.empty() && phase==L"native") problem=name+lg_text::shell_gave_up;
-        if(problem.empty() && s.dwm_installed && s.dwm_on && s.dwm_in && s.dwm_blind) problem=lg_text::dwm_blind;
-        if(!problem.empty()) { s.icon=IconState::attention; s.tip=std::wstring(lg_text::tip_attention)+problem; }
-        // Master OFF leaves the session up and only disables its rendering (2026-12-23; simplify-5): the droplet says
-        // paused while the keeper and the connection stay (the connection is one-shot per logon).
-        else if(s.live && !s.enabled) { s.icon=IconState::paused; s.tip=lg_text::tip_paused; }
-        else if(starting) { s.icon=IconState::starting; s.tip=lg_text::tip_starting; }
-        else { s.icon=IconState::on; s.tip=lg_text::tip_on; }
-        if(s.dwm_installed && s.dwm_on && !s.dwm_in) s.note=lg_text::dwm_next_sign_in;
+        // The same three facts the home row uses (2026-12-24; simplify-11): the file's switch, the keeper, the phase.
+        // A session that is not at "session", or an injection that gave up, is amber — never the on droplet.
+        const bool gave_up=s.phase==L"native" || s.phase==L"fallback" || s.early_ends>0;
+        if(!s.enabled) { s.icon=IconState::paused; s.tip=lg_text::tip_paused; }
+        else if(glass_running(s)) { s.icon=IconState::on; s.tip=lg_text::tip_on; }
+        else if(!problem.empty() || gave_up) { s.icon=IconState::attention; s.tip=lg_text::tip_paused; s.note=lg_text::gave_up; }
+        else { s.icon=IconState::starting; s.tip=lg_text::tip_starting; }
     } else if(s.phase==L"native") { s.icon=IconState::attention; s.tip=lg_text::tip_paused; s.note=lg_text::gave_up; }
     else if(s.phase==L"failed") { s.icon=IconState::attention; s.tip=lg_text::tip_paused; s.note=lg_text::keeper_failed; }
     else if(s.phase==L"stopped" && s.reason.rfind(L"stop requested",0)==0) { s.icon=IconState::paused; s.tip=lg_text::tip_paused; }
@@ -325,12 +353,17 @@ static RunResult run(std::wstring const& exe,std::wstring const& arguments,DWORD
     STARTUPINFOW si{}; si.cb=sizeof(si); si.dwFlags=STARTF_USESTDHANDLES|STARTF_USESHOWWINDOW; si.wShowWindow=SW_HIDE;
     si.hStdOutput=write; si.hStdError=write; si.hStdInput=GetStdHandle(STD_INPUT_HANDLE);
     std::wstring line=L"\""+exe+L"\" "+arguments; PROCESS_INFORMATION pi{};
-    r.started=CreateProcessW(exe.c_str(),line.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW|CREATE_SUSPENDED,nullptr,nullptr,&si,&pi);
+    // Created running, not CREATE_SUSPENDED (2026-12-23; simplify-6): a child made suspended and left unresumed stayed
+    // behind as a 2.5 MB session_host with no CPU whenever the panel quit between CreateProcess and ResumeThread — the
+    // quit path's own stop script was starting as the panel left. The foreground right is handed over right after the
+    // start instead; a child that has already exited makes that call fail harmlessly, and no child can ever stick
+    // suspended.
+    r.started=CreateProcessW(exe.c_str(),line.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi);
     CloseHandle(write);
     if(!r.started) { CloseHandle(read); r.code=GetLastError(); return r; }
     // The foreground right the window passed on (S6): an administrator prompt the command raises comes up in front
     // rather than as a flashing taskbar button. Refused harmlessly when this process holds no such right.
-    AllowSetForegroundWindow(pi.dwProcessId); ResumeThread(pi.hThread);
+    AllowSetForegroundWindow(pi.dwProcessId);
     const ULONGLONG deadline=GetTickCount64()+timeout_ms; char buffer[4096];
     for(;;) {
         DWORD available=0;
@@ -387,15 +420,20 @@ static bool elevated() {
     }
     return yes;
 }
-// Runs a program as the administrator through Windows' own prompt (UAC), waits for it, and reports its exit code. A
-// declined prompt is a false, not a crash.
-static bool run_elevated(std::wstring const& exe,std::wstring const& arguments,DWORD& code) {
-    // Started and left alone: the keeper inherits the console and the launch can outlive it, so waiting here
-    // hung the switch (2026-12-23). The caller polls state.json instead.
+// Runs a program as the administrator through Windows' own prompt (UAC) and reports its exit code. A declined prompt is a
+// false with code=ERROR_CANCELLED, not a crash. Started and left alone: waiting here hung the switch (2026-12-23), so the
+// caller polls state.json instead.
+// 2026-12-24 (the black frame behind the prompt): the target is always a GUI program — GlassGlow.exe itself for the keeper
+// launch, schtasks for the task — and the window style belongs to the caller. SEE_MASK_FLAG_NO_UI is gone, because on some
+// builds it takes the consent box with it; and the keeper launch is shown normally, because hiding it is what left a black
+// console frame behind the prompt while the target was pwsh.exe. A GUI program shows nothing but its own window; only a
+// console program's window has to be hidden, and the caller says so.
+static bool run_elevated(std::wstring const& exe,std::wstring const& arguments,DWORD& code,int show) {
     code=0; SHELLEXECUTEINFOW info{};
-    info.cbSize=sizeof(info); info.fMask=SEE_MASK_FLAG_NO_UI;
-    info.lpVerb=L"runas"; info.lpFile=exe.c_str(); info.lpParameters=arguments.c_str(); info.nShow=SW_SHOWNORMAL;
-    if(!ShellExecuteExW(&info)) { code=5; return false; }
+    info.cbSize=sizeof(info); info.fMask=SEE_MASK_NOCLOSEPROCESS;
+    info.lpVerb=L"runas"; info.lpFile=exe.c_str(); info.lpParameters=arguments.c_str(); info.nShow=show;
+    if(!ShellExecuteExW(&info)) { code=GetLastError(); return false; }
+    if(info.hProcess) CloseHandle(info.hProcess);
     return true;
 }
 // PowerShell's own failure text sometimes brings ANSI colour codes; the panel shows plain text only (2026-12-23).
@@ -439,10 +477,9 @@ static bool check_pwsh() {
 
 // ---- the worker: one job at a time, in order
 static HWND g_window{};
-static constexpr UINT msg_tray=WM_APP+1, msg_changed=WM_APP+2, msg_done=WM_APP+3, msg_profiles=WM_APP+4, msg_do=WM_APP+5, msg_pending=WM_APP+6,
-    msg_dwm_details=WM_APP+7;
+static constexpr UINT msg_tray=WM_APP+1, msg_changed=WM_APP+2, msg_done=WM_APP+3, msg_profiles=WM_APP+4, msg_do=WM_APP+5, msg_pending=WM_APP+6;
 struct Done { std::wstring what; RunResult result; bool ok{}; std::wstring note; };
-// A job is counted as a pending change, or not (a read: the profiles, the DWM page's details).
+// A job is counted as a pending change, or not (a read: the profiles).
 struct Job { std::function<void()> run; bool counted{true}; };
 static std::mutex g_jobs_lock; static std::condition_variable g_jobs_cv; static std::deque<Job> g_jobs;
 static std::atomic<int> g_pending{0};
@@ -639,7 +676,26 @@ static void pwsh_required(std::wstring const& what) {
     show_pwsh_dialog();
 }
 static void publish_view();
-static void refresh() { g_state=read_state(); show_icon(false); publish_view(); }
+static std::wstring glass_row_note(State const& s);
+static std::wstring glass_row_advice(State const& s);
+// The home row's words go to the log whenever they change, so the four states can be read back from the log (simplify-11).
+// The advice line under it is logged the same way (simplify-17).
+static std::wstring g_row_shown, g_advice_shown;
+static bool g_reconsent_shown{}; // the button's last published state, logged when it changes (simplify-12)
+static void refresh() {
+    g_state=read_state(); show_icon(false); publish_view();
+    const auto row=glass_row_note(g_state);
+    if(row!=g_row_shown) { g_row_shown=row; log_line(std::wstring(L"row: switch ")+(g_state.enabled ? L"on" : L"off")+L"; "+row); }
+    const auto advice=glass_row_advice(g_state);
+    if(advice!=g_advice_shown) { g_advice_shown=advice; log_line(advice.empty() ? std::wstring(L"advice: (none)") : std::wstring(L"advice: ")+advice); }
+    // The re-consent button's own record (simplify-12), so the log shows when the home page offers it and when it goes.
+    if(g_state.reconsent!=g_reconsent_shown) {
+        g_reconsent_shown=g_state.reconsent;
+        log_line(g_state.reconsent
+            ? L"reconsent: offered (the consent names "+(g_state.consent_panel_sha.empty() ? std::wstring(L"no panel") : g_state.consent_panel_sha)+L", this panel is "+g_self_sha+L")"
+            : std::wstring(L"reconsent: gone (the consent names this panel again)"));
+    }
+}
 
 // The profiles, read with the session host (live, or the saved style while paused).
 static void read_profiles() {
@@ -668,17 +724,156 @@ static bool s_shell_alive() {
     const auto shell=read_json(g_state_dir+L"\\shell-glass\\state.json");
     return shell && process_is(DWORD(jnum(shell,L"supervisor_pid")),jstr(shell,L"supervisor_start"));
 }
+
+// ---- quit cleanup (2026-12-24; simplify-9): quitting the panel must leave no keeper pwsh, session host or shell
+// host behind. The stop still goes through the existing stop scripts; what is added is a wait for the recorded pids
+// to exit, an ownership check before any last-resort terminate, and the before/after evidence in the log. A pid that
+// cannot be verified as ours is never touched.
+
+static int b64_value(wchar_t c) {
+    if(c>=L'A'&&c<=L'Z') return c-L'A';
+    if(c>=L'a'&&c<=L'z') return c-L'a'+26;
+    if(c>=L'0'&&c<=L'9') return c-L'0'+52;
+    if(c==L'+') return 62;
+    if(c==L'/') return 63;
+    return -1;
+}
+static std::string b64_decode(std::wstring const& in) {
+    std::string out; int bits=0,val=0;
+    for(wchar_t c:in){ if(c==L'=') break; const int v=b64_value(c); if(v<0) continue; val=(val<<6)|v; bits+=6;
+        if(bits>=8){ bits-=8; out.push_back(char((val>>bits)&0xFF)); } }
+    return out;
+}
+static std::wstring lower_text(std::wstring s) { for(auto& c:s) c=static_cast<wchar_t>(towlower(c)); return s; }
+// A command line belongs to this GlassGlow install: plain markers, or an -EncodedCommand whose decoded UTF-16 text
+// names always_on.ps1 / GlassGlow. An empty (unreadable) command line is not owned — fail closed, never a guess.
+static bool cmdline_owned(std::wstring const& cmd) {
+    if(cmd.empty()) return false;
+    const std::wstring text=lower_text(cmd);
+    if(text.find(L"always_on")!=std::wstring::npos || text.find(L"glassglow")!=std::wstring::npos
+       || text.find(L"shell_glass.ps1")!=std::wstring::npos) return true;
+    const auto at=text.find(L"-encodedcommand");
+    if(at!=std::wstring::npos) {
+        size_t start=at+15; while(start<text.size() && iswspace(text[start])) ++start;
+        size_t end=start; while(end<text.size() && !iswspace(text[end])) ++end;
+        if(end>start) {
+            const auto bytes=b64_decode(text.substr(start,end-start));
+            if(bytes.size()>=2 && bytes.size()%2==0) {
+                std::wstring dec(bytes.size()/2,L'\0');
+                for(size_t i=0;i<dec.size();++i) dec[i]=wchar_t(bytes[i*2]|(static_cast<unsigned char>(bytes[i*2+1])<<8));
+                const std::wstring dec_l=lower_text(dec);
+                if(dec_l.find(L"always_on")!=std::wstring::npos || dec_l.find(L"glassglow")!=std::wstring::npos) return true;
+            }
+        }
+    }
+    return false;
+}
+static std::wstring process_image_path(DWORD pid) {
+    const HANDLE p=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid); if(!p) return {};
+    wchar_t path[MAX_PATH*2]{}; DWORD len=MAX_PATH*2;
+    const bool ok=QueryFullProcessImageNameW(p,0,path,&len)!=0; CloseHandle(p); return ok?std::wstring(path):std::wstring();
+}
+static std::wstring path_leaf(std::wstring const& p) { const auto at=p.find_last_of(L'\\'); return at==std::wstring::npos?p:p.substr(at+1); }
+static bool path_under(std::wstring const& path,std::wstring const& prefix) {
+    if(prefix.empty()||path.empty()) return false;
+    const std::wstring a=lower_text(path), b=lower_text(prefix); return a.rfind(b,0)==0;
+}
+// ntdll's query resolved once (no import lib for it in this toolchain).
+static NTSTATUS (NTAPI* lg_NtQueryInformationProcess)(HANDLE,PROCESSINFOCLASS,PVOID,ULONG,PULONG)=nullptr;
+static bool lg_nt_ready() {
+    static bool resolved=false;
+    if(!resolved){ resolved=true; if(HMODULE mod=GetModuleHandleW(L"ntdll.dll"))
+        lg_NtQueryInformationProcess=reinterpret_cast<decltype(lg_NtQueryInformationProcess)>(GetProcAddress(mod,"NtQueryInformationProcess")); }
+    return lg_NtQueryInformationProcess!=nullptr;
+}
+// The other process's command line, via its PEB; empty when any step fails (elevated target, missing read rights,
+// process already gone). The offsets are the x64 PEB/RTL_USER_PROCESS_PARAMETERS layout both panel and runtime are x64.
+static std::wstring process_command_line(DWORD pid) {
+    if(!lg_nt_ready()) return {};
+    const HANDLE p=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|PROCESS_VM_READ,FALSE,pid); if(!p) return {};
+    PROCESS_BASIC_INFORMATION pbi{}; ULONG ret=0; std::wstring cmd;
+    if(lg_NtQueryInformationProcess(p,ProcessBasicInformation,&pbi,sizeof(pbi),&ret)==0 && pbi.PebBaseAddress) {
+        PVOID params=nullptr;
+        if(ReadProcessMemory(p,(PVOID)(ULONG_PTR(pbi.PebBaseAddress)+0x20),&params,sizeof(params),nullptr) && params) {
+            UNICODE_STRING cl{};
+            if(ReadProcessMemory(p,(PVOID)(ULONG_PTR(params)+0x70),&cl,sizeof(cl),nullptr) && cl.Buffer && cl.Length>0 && cl.Length<=32768) {
+                std::wstring buf(cl.Length/sizeof(wchar_t),L'\0'); SIZE_T got=0;
+                if(ReadProcessMemory(p,cl.Buffer,buf.data(),cl.Length,&got) && got==cl.Length) cmd=std::move(buf);
+            }
+        }
+    }
+    CloseHandle(p); return cmd;
+}
+// The recorded keeper/supervisor pid is ours: alive, same start time (pid-reuse guard), pwsh.exe, command line owned.
+static bool verify_pwsh_owned(DWORD pid,std::wstring const& started) {
+    if(!pid || !process_is(pid,started)) return false;
+    if(_wcsicmp(path_leaf(process_image_path(pid)).c_str(),L"pwsh.exe")!=0) return false;
+    return cmdline_owned(process_command_line(pid));
+}
+// The recorded session host pid is ours: alive, same start, session_host.exe under the recorded runtime directory.
+static bool verify_host_owned(DWORD pid,std::wstring const& started,std::wstring const& want_leaf,std::wstring const& path_prefix) {
+    if(!pid || !process_is(pid,started)) return false;
+    const auto path=process_image_path(pid);
+    return _wcsicmp(path_leaf(path).c_str(),want_leaf.c_str())==0 && path_under(path,path_prefix);
+}
+// Last-resort terminate of a verified-owned pid only. An unverified pid is left alone and logged for manual review.
+static void force_stop(DWORD pid,std::wstring const& label,bool owned) {
+    if(!owned){ log_line(L"quit: "+label+L" pid="+std::to_wstring(pid)+L" still alive but not verified as owned; left running for manual check"); return; }
+    const HANDLE p=OpenProcess(PROCESS_TERMINATE,FALSE,pid);
+    if(!p){ log_line(L"quit: "+label+L" pid="+std::to_wstring(pid)+L" owned but cannot open for terminate: "+std::to_wstring(GetLastError())); return; }
+    if(!TerminateProcess(p,1)){ log_line(L"quit: "+label+L" pid="+std::to_wstring(pid)+L" terminate failed: "+std::to_wstring(GetLastError())); CloseHandle(p); return; }
+    CloseHandle(p);
+    log_line(L"quit: force-stopped verified "+label+L" pid="+std::to_wstring(pid));
+}
+// After the stop: an owned residual census for the log (host exes under our build dirs, pwsh with an owned command
+// line). Unrelated pwsh and other apps are never counted as owned.
+static std::wstring residual_census(std::wstring const& runtime_dir,std::wstring const& shell_dir) {
+    const HANDLE snap=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+    if(snap==INVALID_HANDLE_VALUE) return L"snapshot unavailable";
+    PROCESSENTRY32W pe{}; pe.dwSize=sizeof(pe);
+    std::wstring out; int n=0;
+    if(Process32FirstW(snap,&pe)) do {
+        const std::wstring leaf=pe.szExeFile;
+        const bool is_host=_wcsicmp(leaf.c_str(),L"session_host.exe")==0||_wcsicmp(leaf.c_str(),L"shell_glass_host.exe")==0;
+        const bool is_pwsh=_wcsicmp(leaf.c_str(),L"pwsh.exe")==0;
+        if(!is_host && !is_pwsh) continue;
+        bool owned=false;
+        if(is_host){ const auto path=process_image_path(pe.th32ProcessID); owned=path_under(path,runtime_dir)||path_under(path,shell_dir); }
+        else owned=cmdline_owned(process_command_line(pe.th32ProcessID));
+        if(owned){ ++n; out+=L" pid="+std::to_wstring(pe.th32ProcessID)+L"("+leaf+L")"; }
+    } while(Process32NextW(snap,&pe));
+    CloseHandle(snap);
+    return L"owned leftovers="+std::to_wstring(n)+out;
+}
 // Quit means quit (2026-12-23): the keeper, the shell glass hosts and the panel all go. The keeper's own stop
 // request is written by always_on.ps1, which the shell glass's supervisor follows; the shell glass is then stopped
-// explicitly for the case where its supervisor outlived the keeper.
+// explicitly for the case where its supervisor outlived the keeper. Tray quit and the --do quit share this one path.
 static bool g_quit_stopped{}, g_quit_nothing{}; // what the quit did, for the log line at WM_CLOSE
 static void act_quit() {
     if(!g_pwsh_runs || (!g_state.keeper_alive && !s_shell_alive())) { g_quit_nothing=true; PostMessageW(g_window,WM_CLOSE,0,0); return; }
     log_line(L"quit: stopping the keeper and the shell glass, then the panel");
     post_job([]{
-        run(g_pwsh,L"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "+quote(script(L"mods\\liquid-glass-taskbar\\runtime\\always_on.ps1"))+L" -Action stop -StateDirectory "+quote(g_state_dir),180000);
-        run(g_pwsh,L"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "+quote(script(L"mods\\liquid-glass-start-menu\\runtime\\shell_glass.ps1"))+L" -Action stop -StateDirectory "+quote(g_state_dir),60000);
-        log_line(L"quit: stop finished");
+        const auto keeper=read_json(g_state_dir+L"\\state.json");
+        const DWORD keeper_pid=DWORD(jnum(keeper,L"keeper_pid")); const auto keeper_start=jstr(keeper,L"keeper_start");
+        const auto session=read_json(g_state_dir+L"\\session.json");
+        const DWORD host_pid=DWORD(jnum(session,L"controller_pid")); const auto host_start=jstr(session,L"controller_start");
+        const auto shell=read_json(g_state_dir+L"\\shell-glass\\state.json");
+        const DWORD sup_pid=DWORD(jnum(shell,L"supervisor_pid")); const auto sup_start=jstr(shell,L"supervisor_start");
+        const auto runtime_dir=jstr(keeper,L"runtime_directory");
+        const auto consent=read_json(g_state_dir+L"\\consent.json");
+        const auto shell_dir=jbool(consent,L"shell_glass") ? jstr(consent,L"shell_glass_directory") : std::wstring();
+        log_line(L"quit: before cleanup: keeper pwsh="+std::to_wstring(keeper_pid)+L", session_host="+std::to_wstring(host_pid)+L", shell supervisor="+std::to_wstring(sup_pid));
+        const auto sk=run(g_pwsh,L"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "+quote(script(L"mods\\liquid-glass-taskbar\\runtime\\always_on.ps1"))+L" -Action stop -StateDirectory "+quote(g_state_dir),180000);
+        log_line(L"quit: keeper stop: exit "+std::to_wstring(sk.code)+(sk.timed_out?L" (timed out)":L"")+L": "+last_line(sk.out));
+        const auto ss=run(g_pwsh,L"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "+quote(script(L"mods\\liquid-glass-start-menu\\runtime\\shell_glass.ps1"))+L" -Action stop -StateDirectory "+quote(g_state_dir),60000);
+        log_line(L"quit: shell stop: exit "+std::to_wstring(ss.code)+(ss.timed_out?L" (timed out)":L"")+L": "+last_line(ss.out));
+        // The keeper finishes its own cleanup after the stop request; wait up to 10 s for the recorded keeper pid to exit.
+        const ULONGLONG deadline=GetTickCount64()+10000;
+        while(GetTickCount64()<deadline && process_is(keeper_pid,keeper_start)) Sleep(250);
+        if(keeper_pid && process_is(keeper_pid,keeper_start)) force_stop(keeper_pid,L"keeper pwsh",verify_pwsh_owned(keeper_pid,keeper_start));
+        if(host_pid && process_is(host_pid,host_start)) force_stop(host_pid,L"session_host",verify_host_owned(host_pid,host_start,L"session_host.exe",runtime_dir));
+        if(sup_pid && process_is(sup_pid,sup_start)) force_stop(sup_pid,L"shell supervisor pwsh",verify_pwsh_owned(sup_pid,sup_start));
+        log_line(L"quit: after cleanup: "+residual_census(runtime_dir,shell_dir));
         g_quit_stopped=true;
         PostMessageW(g_window,WM_CLOSE,0,0);
     });
@@ -702,23 +897,78 @@ static std::wstring shell_glass_arguments(wchar_t const* action) {
 // Master OFF disables rendering only (2026-12-23; simplify-5): the keeper, the session host and the diagnostics
 // connection stay up, because the diagnostics connection is one-shot per logon and tearing it down at OFF is exactly
 // what made the next ON return ERROR_NOT_FOUND. Resume then enables the same live session: no injection, no prompt.
-static void act_pause() {
-    if(!g_pwsh_runs) { pwsh_required(L"pause"); return; }
-    const std::wstring session=g_state.session, host=g_state.session_host();
-    if(!g_state.keeper_alive) { log_line(L"pause path: disable-only (the keeper is not running, nothing to disable)"); PostMessageW(g_window,msg_changed,0,0); return; }
-    if(session.empty() || host.empty()) { log_line(L"pause path: disable-only refused (no live session yet); the keeper is left running"); PostMessageW(g_window,msg_changed,0,0); return; }
-    log_line(L"pause path: disable-only");
-    post_job([session,host]{
-        const auto d=run(host,L"--command "+session+L" disable",15000);
-        log_line(L"pause: disable the glass: exit "+std::to_wstring(d.code)+(d.timed_out ? L" (timed out)" : L"")+L": "+last_line(d.out));
-        const auto stop=shell_glass_arguments(L"stop");
-        if(!stop.empty()) {
+// The master switch as a file (2026-12-23; simplify-8): the panel runs with the user's ordinary rights and the session's
+// shared memory is high integrity, so the panel is refused the write (measured: FILE_MAP_ALL_ACCESS = ERROR_ACCESS_DENIED,
+// read fine). The switch therefore takes the road the look settings already take: one file,
+// %LOCALAPPDATA%\GlassGlow\enabled.txt, holding "on" or "off". The runtime watches it beside style.txt and commits exactly
+// what the channel's enable/disable command commits — no prompt, no injection, nothing rendered differently.
+// The switch's file is switch_file_path(), read before the state (simplify-11): one source, one reader.
+static bool write_small_file(std::wstring const& path,std::string const& bytes) {
+    const auto temporary=path+L".tmp";
+    bool written=false;
+    { std::ofstream file{std::filesystem::path(temporary),std::ios::binary|std::ios::trunc}; if(file) { file<<bytes; file.flush(); written=bool(file); } }
+    if(written && MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING)) return true;
+    DeleteFileW(temporary.c_str());
+    return false;
+}
+static bool write_switch_file(bool on,wchar_t const* why) {
+    const bool ok=write_small_file(switch_file_path(),on ? "on\n" : "off\n");
+    log_line(std::wstring(why)+L": switch file "+(ok ? std::wstring(on ? L"on" : L"off")+L" written" : std::wstring(L"could not be written")));
+    return ok;
+}
+// The start the panel had to make for the keeper (2026-12-23; simplify-8): an ordinary start is tried first and, when it
+// reaches a session, remembered as "normal" so Windows is never asked again; a refusal to inject is remembered as
+// "admin-needed" and the switches then keep using the task/one prompt; a declined prompt is remembered as "declined", which
+// leaves the taskbar native and the tray grey with a note instead of asking in a loop.
+static std::wstring mode_file_path() { return g_state_dir+L"\\admin-mode.txt"; }
+static std::wstring read_start_mode() {
+    const auto text=read_file(mode_file_path());
+    std::wstring out(text.begin(),text.end());
+    while(!out.empty() && (out.back()==L'\n' || out.back()==L'\r' || out.back()==L' ')) out.pop_back();
+    return out;
+}
+static void write_start_mode(wchar_t const* mode) {
+    if(write_small_file(mode_file_path(),std::string(mode,mode+wcslen(mode))+"\n")) log_line(L"mode: remembered "+std::wstring(mode));
+}
+// ---- The master switch, one action (2026-12-24; simplify-11)
+// Both the menu's 开启/关闭 and the home switch call this, and it does one thing first: writes enabled.txt. The file is
+// the switch the runtime watches, so it takes effect with no channel, no injection and no prompt; a write that fails puts
+// the switch back where it was and says so. The UI follows the file at once (optimistic), and the row's own words come
+// from the state file, not from here. The two side effects that belong to the switch use the commands that already exist:
+// OFF stops the shell glass, ON starts it, ON also starts the keeper when it is down (the ordinary resume start below).
+static void start_keeper(bool stop_first=false,bool ask_admin=false);
+static void act_enable(bool on) {
+    const bool before=g_state.enabled;
+    log_line(std::wstring(L"enable: requested ")+(on ? L"on" : L"off"));
+    if(!write_switch_file(on,L"enable")) {
+        g_state.enabled=before; refresh();
+        log_line(std::wstring(L"enable: the switch file could not be written; the switch stays ")+(before ? L"on" : L"off"));
+        return;
+    }
+    g_state.enabled=on; refresh(); // optimistic: the file is read back at once, no wait for the keeper or the channel
+    log_line(std::wstring(L"enable: applied; the tray and the home row follow the switch file (")+(on ? L"on" : L"off")+L")");
+    if(!g_pwsh_runs) { log_line(L"enable: PowerShell 7 is not usable; the keeper and the shell glass were left as they are"); return; }
+    if(!on) {
+        if(!g_state.shell_supervisor) return;
+        post_job([]{
+            const auto stop=shell_glass_arguments(L"stop");
+            if(stop.empty()) return;
             const auto s=run(g_pwsh,stop,90000);
-            log_line(L"pause: stop the shell glass: exit "+std::to_wstring(s.code)+(s.timed_out ? L" (timed out)" : L"")+L": "+last_line(s.out));
-        }
+            log_line(L"enable off: stop the shell glass: exit "+std::to_wstring(s.code)+(s.timed_out ? L" (timed out)" : L"")+L": "+last_line(s.out));
+            PostMessageW(g_window,msg_changed,0,0);
+        });
+        return;
+    }
+    if(!g_state.keeper_alive) { start_keeper(); return; }
+    post_job([]{
+        const auto start=shell_glass_arguments(L"start");
+        if(start.empty()) return;
+        const auto s=run(g_pwsh,start,90000);
+        log_line(L"enable on: start the shell glass: exit "+std::to_wstring(s.code)+(s.timed_out ? L" (timed out)" : L"")+L": "+last_line(s.out));
         PostMessageW(g_window,msg_changed,0,0);
     });
 }
+static void act_pause() { act_enable(false); }
 // The keeper needs administrator rights to inject into the taskbar (26H2). A panel running with the user's ordinary
 // rights therefore asks Windows for an administrator start (one UAC prompt) and then waits for the keeper's own
 // state, instead of letting startup.ps1 fail on a file it may not write (2026-12-23).
@@ -735,7 +985,9 @@ static bool run_direct(std::wstring const& exe,std::wstring const& arguments,DWO
     SHELLEXECUTEINFOW info{}; info.cbSize=sizeof(info); info.fMask=SEE_MASK_NOCLOSEPROCESS|SEE_MASK_FLAG_NO_UI;
     info.lpVerb=L"open"; info.lpFile=exe.c_str(); info.lpParameters=arguments.c_str(); info.nShow=SW_HIDE;
     if(!ShellExecuteExW(&info) || !info.hProcess) { code=GetLastError(); return false; }
-    WaitForSingleObject(info.hProcess,30000);
+    // A minute and a half (2026-12-24): the child is now GlassGlow.exe --launch-keeper, which runs the launch itself (up to
+    // 60 s) before it exits, so the wait has to outlast that.
+    WaitForSingleObject(info.hProcess,90000);
     GetExitCodeProcess(info.hProcess,&code);
     CloseHandle(info.hProcess);
     return true;
@@ -760,7 +1012,7 @@ static bool write_keeper_task(std::wstring& path) {
     path=g_state_dir+L"\\keeper-task.xml";
     // Windows' retry takes no shorter than a minute, so the task runs keeper_task_launch.ps1: the launch, and three
     // retries thirty seconds apart while it fails at once.
-    const std::wstring launch=L"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "
+    const std::wstring launch=L"-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "
         +quote(script(L"mods\\liquid-glass-taskbar\\runtime\\keeper_task_launch.ps1"))
         +L" -Launch "+quote(script(L"mods\\liquid-glass-taskbar\\runtime\\startup.ps1"))
         +L" -StateDirectory "+quote(g_state_dir)+L" -Pwsh "+quote(g_pwsh);
@@ -789,60 +1041,134 @@ static bool write_keeper_task(std::wstring& path) {
     return bool(file);
 }
 // The one prompt: schtasks creates the task from that file, then the panel waits for it to appear (the prompt is
-// answered by the user, so this waits a minute at most).
-static bool create_keeper_task() {
+// answered by the user, so this waits a minute at most). A prompt the user cancels is reported through declined, so the
+// caller does not ask Windows a second time for the same click (2026-12-24).
+static bool create_keeper_task(bool& declined) {
+    declined=false;
     std::wstring path;
     if(!write_keeper_task(path)) { log_line(L"keeper task: the task file cannot be written"); return false; }
     DWORD code=0;
-    const bool asked=run_elevated(system_exe(L"schtasks.exe"),L"/create /f /tn \"GlassGlowKeeper\" /xml \""+path+L"\"",code);
+    const bool asked=run_elevated(system_exe(L"schtasks.exe"),L"/create /f /tn \"GlassGlowKeeper\" /xml \""+path+L"\"",code,SW_HIDE);
     log_line(std::wstring(L"keeper task: registration ")+(asked ? L"asked Windows for the administrator" : L"was declined")+L" (exit "+std::to_wstring(code)+L")");
-    if(!asked) return false;
+    if(!asked) { declined=true; return false; }
     for(int i=0;i<120;++i) { Sleep(500); if(keeper_task_exists()) { log_line(L"keeper task: GlassGlowKeeper created"); return true; } }
     log_line(L"keeper task: registration did not appear");
     return false;
 }
-static void act_resume() {
-    if(!g_pwsh_runs) { pwsh_required(L"resume"); return; }
-    // Master ON on a session that is still up (2026-12-23; simplify-5): the OFF only disabled its rendering, so ON
-    // enables it again on the same connection — no injection, no name, no prompt, no task.
-    const std::wstring live_session=g_state.session, live_host=g_state.session_host();
-    if(g_state.keeper_alive && g_state.phase==L"session" && !live_session.empty() && !live_host.empty()) {
-        log_line(L"resume path: enable-only");
-        post_job([live_session,live_host]{
-            const auto e=run(live_host,L"--command "+live_session+L" enable --allow-whole-taskbar-capture-exclusion",15000);
-            log_line(L"resume: enable the glass: exit "+std::to_wstring(e.code)+(e.timed_out ? L" (timed out)" : L"")+L": "+last_line(e.out));
-            const auto start=shell_glass_arguments(L"start");
-            if(!start.empty()) {
-                const auto s=run(g_pwsh,start,90000);
-                log_line(L"resume: start the shell glass: exit "+std::to_wstring(s.code)+(s.timed_out ? L" (timed out)" : L"")+L": "+last_line(s.out));
-            }
-            PostMessageW(g_window,msg_changed,0,0);
-        });
-        return;
-    }
-    const std::wstring arguments=L"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "
+// The one command line that starts the keeper (2026-12-24): the ordinary start and the elevated --launch-keeper run
+// exactly this, so the two paths cannot drift apart.
+static std::wstring keeper_launch_arguments() {
+    return L"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "
         +quote(script(L"mods\\liquid-glass-taskbar\\runtime\\startup.ps1"))+L" -Action launch -SettleSeconds 0 -StateDirectory "+quote(g_state_dir);
-    // Four ways, in order (2026-12-23): an elevated panel starts the launch itself; a normal panel triggers the
-    // keeper's task (Highest, no prompt), creating it first with one administrator prompt if it is not there yet;
-    // only when that fails does Windows ask for an administrator start. The keeper inherits the panel's stdout pipe and
-    // would keep command_job waiting for an exit that never comes, so no launch here goes through command_job.
+}
+// The prompt answered "no" (2026-12-24): the panel says what to do instead of only reporting the cancellation.
+static constexpr wchar_t advice_cancelled[]=L"需要以管理员身份运行：右键玻光图标选以管理员身份运行，再点恢复玻璃。";
+// The keeper is down, or it gave up, and the glass is wanted: the ordinary start, unchanged from 2026-12-23 (simplify-8).
+// Its two old switch branches (the live-session "switch file" one and the "keeper running, no session yet" one) are gone —
+// the switch is act_enable's file write now, and this function only starts a keeper that is not there.
+// 2026-12-24: when the glass cannot come up because this Windows needs the administrator, pressing 恢复玻璃 asks Windows
+// for that authorization itself — one visible prompt, then the elevated retry (ask_admin). An earlier declined prompt is
+// a record of what happened, not a veto; one click still asks at most once: a cancelled prompt is reported, not repeated.
+static void start_keeper(bool stop_first,bool ask_admin) {
+    log_line(L"start: the keeper is not running; the ordinary start follows");
+    const std::wstring arguments=keeper_launch_arguments();
+    // One start, decided once (2026-12-23; simplify-8): the ordinary start is tried first and, when it reaches a session,
+    // remembered as "normal" so Windows is never asked for it again; a keeper that cannot inject is remembered as
+    // "admin-needed". "declined" only records that a prompt was cancelled — it no longer stops a later start from asking,
+    // because there is no automatic start left: every one is a user's click.
+    // An elevated panel starts the launch itself.
+    // No launch here goes through command_job: the keeper would inherit its stdout pipe and the wait would never end.
     const bool direct=elevated();
-    post_job([arguments,direct]{
-        DWORD code=1; bool asked=false;
+    const std::wstring mode=read_start_mode();
+    log_line(std::wstring(L"mode: panel ")+(direct ? L"elevated" : L"normal")+L", remembered start "+(mode.empty() ? std::wstring(L"none") : mode)
+        +(ask_admin ? L", the administrator is asked for this start" : L""));
+    post_job([arguments,direct,mode,stop_first,ask_admin]{
+        DWORD code=1; bool asked=false, declined=false;
         bool task=false, created=false;
-        if(!direct) { task=keeper_task_exists(); if(!task) created=task=create_keeper_task(); }
-        const std::wstring path=direct ? L"elevated-direct" : task ? (created ? L"uac-register-task" : L"scheduled-task") : L"uac-fallback";
+        std::wstring path;
+        if(stop_first) {
+            const auto s=run(g_pwsh,L"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "+quote(script(L"mods\\liquid-glass-taskbar\\runtime\\always_on.ps1"))+L" -Action stop -StateDirectory "+quote(g_state_dir),60000);
+            log_line(L"start: the keeper that gave up is stopped: exit "+std::to_wstring(s.code)+(s.timed_out ? L" (timed out)" : L"")+L": "+last_line(s.out));
+        }
+        if(direct) path=L"elevated-direct";
+        else if(ask_admin) {
+            log_line(L"resume path: the user pressed 恢复玻璃 with the glass down; Windows is now asked for the administrator (one prompt), not the task");
+            path=L"uac-fallback";
+        }
+        else if(mode==L"admin-needed" || mode==L"declined") {
+            log_line(mode==L"declined" ? L"resume path: the administrator was declined before; Windows is asked again for this start" : L"resume path: administrator needed; the task or one prompt");
+            task=keeper_task_exists(); if(!task) created=task=create_keeper_task(declined);
+        }
+        else {
+            log_line(L"resume path: normal (tried first)");
+            const auto r=run(g_pwsh,arguments,60000);
+            bool up=false;
+            for(int i=0;i<40 && r.started && !r.timed_out;++i) { Sleep(500); const auto state=read_state(); if(state.keeper_alive && state.phase==L"session") { up=true; break; } }
+            log_line(L"resume: normal start exit "+std::to_wstring(r.code)+(r.timed_out ? L" (timed out)" : L"")+L", "
+                +(up ? std::wstring(L"reached session") : std::wstring(L"no session (this Windows needs the administrator): ")+last_line(r.out)));
+            if(up) { write_start_mode(L"normal"); PostMessageW(g_window,msg_changed,0,0); return; }
+            // The keeper the ordinary start left cannot inject; stop it before the administrator start replaces it.
+            run(g_pwsh,L"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "+quote(script(L"mods\\liquid-glass-taskbar\\runtime\\always_on.ps1"))+L" -Action stop -StateDirectory "+quote(g_state_dir),60000);
+            write_start_mode(L"admin-needed");
+            task=keeper_task_exists(); if(!task) created=task=create_keeper_task(declined);
+        }
+        if(!task && declined) {
+            log_line(L"resume: the administrator prompt was declined; the taskbar stays native and this click is not asked twice");
+            write_start_mode(L"declined");
+            RunResult r; r.code=5; r.started=true; r.out=narrow(lg_text::resume_declined);
+            PostMessageW(g_window,msg_done,0,LPARAM(new Done{L"resume",r,false,{}}));
+            return;
+        }
+        if(path.empty()) path=task ? (created ? L"uac-register-task" : L"scheduled-task") : L"uac-fallback";
         log_line(L"resume path: "+path);
-        if(direct) asked=run_direct(g_pwsh,arguments,code);
+        if(direct) asked=run_direct(module_path(),L"--launch-keeper",code);
         else if(task) { const auto r=run(system_exe(L"schtasks.exe"),L"/run /tn \"GlassGlowKeeper\"",30000); asked=r.started && !r.timed_out && r.code==0; code=r.code; }
-        else asked=run_elevated(g_pwsh,arguments,code);
+        else { // The one prompt, and its target is this panel itself (2026-12-24): a GUI program, so no console is ever drawn.
+            asked=run_elevated(module_path(),L"--launch-keeper",code,SW_SHOWNORMAL); if(!asked) write_start_mode(L"declined"); }
         bool up=false;
         for(int i=0;i<80 && asked;++i) { Sleep(500); const auto now=read_state(); if(now.keeper_alive && now.phase==L"session") { up=true; break; } }
         log_line(std::wstring(L"resume: ")+(direct ? L"elevated-direct" : task ? (created ? L"scheduled-task (created)" : L"scheduled-task") : L"administrator")+L" start "+(asked ? (up ? L"reached session" : L"finished, no session seen") : L"was not taken")+L" (exit "+std::to_wstring(code)+L")");
         if(asked && up) { PostMessageW(g_window,msg_changed,0,0); return; }
+        if(!asked && code==ERROR_CANCELLED) log_line(L"resume: the administrator prompt was cancelled; the panel says to start it as administrator instead");
         RunResult r; r.code=code; r.started=true;
-        r.out=narrow(asked ? lg_text::resume_no_session : lg_text::resume_declined);
+        r.out=narrow(asked ? lg_text::resume_no_session : code==ERROR_CANCELLED ? advice_cancelled : lg_text::resume_declined);
         PostMessageW(g_window,msg_done,0,LPARAM(new Done{L"resume",r,false,{}}));
+    });
+}
+static void act_resume() { act_enable(true); }
+// Reset (2026-12-24; simplify-10): the lock screen, sleep or a display change can leave the glass showing a stale state
+// (a frozen frame, a grey tray). One click rebuilds it through the paths that already exist, with no new process, no new
+// state: with the glass in a session, the master switch is written on again and the shell hosts are restarted exactly as
+// pause and resume do; when the glass is not in a session (the keeper never came up, or it gave up and left the taskbar
+// native) the keeper is stopped and started again through the start a user asks for — which is where Windows' one
+// administrator prompt comes from when injection needs it (2026-12-24). What it did goes to the log as "reset: requested".
+static void act_reset() {
+    if(!g_pwsh_runs) { pwsh_required(L"reset"); return; }
+    const bool live=g_state.consent && g_state.keeper_alive && g_state.phase==L"session";
+    log_line(std::wstring(L"reset: requested (the glass is ")+(live ? L"in a session" : L"not in a session")+L", phase="
+        +(g_state.phase.empty() ? std::wstring(L"none") : g_state.phase)+L")");
+    if(!live) {
+        log_line(L"reset path: not in a session; the switch is written on and the keeper is started again through the start the user asks for (Windows asks once if injection needs the administrator)");
+        write_switch_file(true,L"reset");
+        start_keeper(true,true);
+        return;
+    }
+    log_line(L"reset path: in a session; the master switch is written on again and the shell glass is restarted");
+    post_job([]{
+        const bool switch_on=write_switch_file(true,L"reset");
+        const auto stop=shell_glass_arguments(L"stop");
+        if(!stop.empty()) {
+            const auto s=run(g_pwsh,stop,60000);
+            log_line(L"reset: stop the shell glass: exit "+std::to_wstring(s.code)+(s.timed_out ? L" (timed out)" : L"")+L": "+last_line(s.out));
+        }
+        const auto start=shell_glass_arguments(L"start");
+        if(!start.empty()) {
+            const auto s=run(g_pwsh,start,90000);
+            log_line(L"reset: start the shell glass: exit "+std::to_wstring(s.code)+(s.timed_out ? L" (timed out)" : L"")+L": "+last_line(s.out));
+        }
+        log_line(std::wstring(L"reset: done (master switch ")+(switch_on ? L"on" : L"could not be written")+L", shell glass "
+            +(start.empty() ? L"not in the consent, left as it was" : L"restarted")+L")");
+        PostMessageW(g_window,msg_changed,0,0);
     });
 }
 static void act_sign_in(bool on) {
@@ -908,54 +1234,6 @@ static void act_look(std::wstring const& arguments) {
         run_look(values,host);
     });
 }
-// The DWM page's changes (S6), through style.ps1 dwm as a user would type them, each argument checked here:
-//   on|off, title_bars=on|off, blur=N frost=N|off, look default, except|take RULE, remove except|take RULE, clear-crash.
-// The steps that change what is in DWM (off, title bars off, the look, clear-crash) raise style.ps1's own UAC prompt;
-// declined, it keeps what it saved and says "not approved". The job may wait on that prompt, so its limit is long.
-static bool rule_value_ok(std::wstring_view v) {
-    if(v.empty() || v.size()>200) return false;
-    for(auto c:v) if(!((c<128 && std::iswalnum(c)) || std::wstring_view(L"._-+#@!~{}()[]:").find(c)!=std::wstring_view::npos)) return false;
-    return true;
-}
-static std::wstring dwm_number(std::wstring const& text,double low,double high,bool high_open) {
-    if(text.empty() || text.size()>12) return {};
-    wchar_t* end{}; const double v=std::wcstod(text.c_str(),&end);
-    if(!end || *end || !std::isfinite(v) || v<low || (high_open ? v>=high : v>high)) return {};
-    wchar_t out[24]{}; swprintf(out,std::size(out),L"%g",v); return out;
-}
-static void act_dwm(std::wstring const& arguments) {
-    // The window glass part is gone from this release (2026-12-23): the module was removed, so a change is refused with
-    // the reason, never with a command that cannot work. "remove" still lets Setup take it out of an older install.
-    std::vector<std::wstring> a;
-    for(size_t start=0;start<arguments.size();) { auto end=arguments.find(L' ',start); if(end==std::wstring::npos) end=arguments.size(); if(end>start) a.push_back(arguments.substr(start,end-start)); start=end+1; }
-    if(!(a.size()==1 && a[0]==L"remove")) {
-        log_line(L"dwm: refused: the window glass part is not included in this release");
-        balloon(lg_text::failed_title,lg_text::dwm_removed);
-        return;
-    }
-    std::wstring args; bool ok=false;
-    if(a.size()==1 && (a[0]==L"on" || a[0]==L"off" || a[0]==L"title_bars=on" || a[0]==L"title_bars=off" || a[0]==L"clear-crash")) { ok=true; args=a[0]; }
-    else if(a.size()==2 && a[0]==L"look" && a[1]==L"default") { ok=true; args=L"look default"; }
-    else if(!a.empty() && a.size()<=2 && std::all_of(a.begin(),a.end(),[](auto const& x){ return x.rfind(L"blur=",0)==0 || x.rfind(L"frost=",0)==0; })) {
-        ok=true;
-        for(auto const& x:a) {
-            const bool blur=x.rfind(L"blur=",0)==0; const auto value=x.substr(blur ? 5 : 6);
-            const auto n=blur ? dwm_number(value,1,30,true) : value==L"off" ? std::wstring(L"off") : dwm_number(value,1,16,false);
-            if(n.empty()) ok=false; else args+=(args.empty() ? L"" : L" ")+std::wstring(blur ? L"blur=" : L"frost=")+n;
-        }
-    } else {
-        const bool remove=!a.empty() && a[0]==L"remove"; const size_t first=remove ? 1 : 0;
-        if(a.size()==first+2 && (a[first]==L"except" || a[first]==L"take")) {
-            const auto eq=a[first+1].find(L'='); const auto kind=a[first+1].substr(0,eq==std::wstring::npos ? 0 : eq);
-            if(eq!=std::wstring::npos && (kind==L"exe" || kind==L"class" || kind==L"package") && rule_value_ok(std::wstring_view(a[first+1]).substr(eq+1))) {
-                ok=true; args=(remove ? L"remove " : L"")+a[first]+L" "+a[first+1];
-            }
-        }
-    }
-    if(!ok) { log_line(L"dwm: refused: "+arguments); return; }
-    if(!g_pwsh_runs) { pwsh_required(L"dwm"); return; }
-    command_job(L"dwm "+args,g_pwsh,L"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "+quote(script(L"mods\\liquid-glass-taskbar\\runtime\\style.ps1"))+L" dwm "+args,600000);
-}
 // ---- 界面显示文案：只清洗显示文字，不改内部标识、状态目录名或真实文件路径
 static std::wstring ui_replace(std::wstring s,std::wstring_view from,std::wstring_view to) {
     if(from.empty()) return s;
@@ -967,11 +1245,6 @@ static std::wstring leaf_name(std::wstring const& path) {
     while(p.size()>1 && (p.back()==L'\\' || p.back()==L'/')) p.pop_back();
     const auto at=p.find_last_of(L"\\/");
     return at==std::wstring::npos ? p : p.substr(at+1);
-}
-static std::wstring ui_trim(std::wstring s) {
-    while(!s.empty() && (s.back()==L' ' || s.back()==L'\t' || s.back()==L'\r')) s.pop_back();
-    size_t a=0; while(a<s.size() && (s[a]==L' ' || s[a]==L'\t')) ++a;
-    return s.substr(a);
 }
 static std::wstring ui_seconds(std::wstring s) {
     for(size_t i=0;i+2<s.size();++i) {
@@ -1002,7 +1275,6 @@ static std::wstring scrub_paths(std::wstring s) {
     return s;
 }
 static std::wstring ui_plain(std::wstring s) {
-    s=ui_replace(s,L"Liquid Glass DWM",L"玻光窗口玻璃");
     s=ui_replace(s,L"Liquid Glass",L"玻光 GlassGlow");
     s=ui_replace(s,L"LiquidGlass",L"玻光");
     s=ui_replace(s,L"liquid-glass-windows",L"玻光 GlassGlow");
@@ -1058,132 +1330,29 @@ static std::wstring plain_reason(std::wstring s) {
     s=ui_replace(s,L", ",L"，");
     return ui_plain(s);
 }
-static std::wstring dwm_onoff(std::wstring const& v) {
-    if(v==L"on") return L"开启";
-    if(v==L"off") return L"关闭";
-    return ui_plain(v);
+// The home row's words, from one place (2026-12-24; simplify-11, rewritten in simplify-17). The row says only whether the
+// glass can render; the line under it says in plain words what the user can do. Neither copies the state file's text,
+// so no English and no build numbers reach the page.
+static std::wstring glass_row_note(State const& s) {
+    if(glass_running(s)) return lg_text::comp_running;
+    if(!s.consent) return lg_text::comp_not_started;
+    if(!s.enabled) return lg_text::comp_paused_switch;
+    if(!s.keeper_alive) return lg_text::comp_paused_no_keeper;
+    return lg_text::comp_paused;
 }
-static std::wstring translate_dwm_line(std::wstring line) {
-    line=ui_trim(line);
-    if(line.empty()) return {};
-    auto starts=[&](wchar_t const* p){ return line.rfind(p,0)==0; };
-    if(starts(L"task: ")) {
-        auto v=line.substr(6); const bool missing=v.find(L"not installed")!=std::wstring::npos;
-        const auto cut=v.find(L" ("); auto state=cut==std::wstring::npos ? v : v.substr(0,cut);
-        if(state==L"Ready") state=L"就绪"; else if(state==L"Running") state=L"运行中";
-        else if(state==L"Disabled") state=L"已禁用"; else if(state==L"not installed") state=L"未安装"; else state=ui_plain(state);
-        return L"计划任务："+state+(missing ? L"" : L"（玻光窗口玻璃）");
-    }
-    if(starts(L"copy: ")) return L"安装位置："+leaf_name(ui_trim(line.substr(6)));
-    if(starts(L"installed ")) {
-        auto v=line.substr(10); const auto at=v.find(L" from ");
-        if(at!=std::wstring::npos) return L"安装记录："+ui_trim(v.substr(0,at))+L"；来源："+leaf_name(ui_trim(v.substr(at+6)));
-    }
-    if(starts(L"switch: dwm=")) {
-        auto v=line.substr(12); const auto cut=v.find(L' '); auto state=cut==std::wstring::npos ? v : v.substr(0,cut);
-        return L"开关："+dwm_onoff(state)+L"（dwm.txt）";
-    }
-    if(starts(L"title bars: ")) {
-        auto v=line.substr(12); const bool off=v.rfind(L"off",0)==0; const bool running=v.find(L"helper running")!=std::wstring::npos;
-        return std::wstring(L"标题栏玻璃：")+(off ? L"关闭" : L"开启")+L"；辅助进程："+(running ? L"运行中" : L"未运行")+L"（dwm-title-bars.txt）";
-    }
-    if(starts(L"look: ")) {
-        auto v=line.substr(6); const auto cut=v.find(L" ("); auto desc=cut==std::wstring::npos ? v : v.substr(0,cut);
-        if(desc==L"the defaults") desc=L"默认值（模糊 4，磨砂 15）";
-        else {
-            desc=ui_replace(desc,L"the defaults",L"默认值");
-            desc=ui_replace(desc,L"blur=",L"模糊 ");
-            desc=ui_replace(desc,L"frost=off",L"磨砂关闭");
-            desc=ui_replace(desc,L"frost=",L"磨砂 ");
-        }
-        return L"外观："+desc+L"（dwm-look.txt）";
-    }
-    if(starts(L"rules: ")) {
-        auto v=ui_trim(line.substr(7)); const auto cut=v.find(L' ');
-        auto count=cut==std::wstring::npos ? v : v.substr(0,cut);
-        return L"规则："+count+L" 条（dwm-rules.txt）";
-    }
-    if(line==L"rules:") return L"规则：";
-    if(starts(L"  except ")) return L"  排除窗口："+ui_plain(line.substr(9));
-    if(starts(L"  take ")) return L"  整个背景使用："+ui_plain(line.substr(7));
-    if(starts(L"log: readable only")) return L"日志：仅管理员 PowerShell 可读取";
-    if(starts(L"last sign-in lines:")) return L"上次登录记录：";
-    if(starts(L"elevated details")) return L"更多详情：需要管理员权限查看固定信息和系统服务重启记录。";
-    std::wstring s=line;
-    s=ui_replace(s,L"not approved: saved only (from the next sign-in)",L"未获管理员确认：设置已保存，将在下次登录时生效。");
-    s=ui_replace(s,L"not approved: saved only",L"未获管理员确认：仅保存设置");
-    s=ui_replace(s,L"not installed: saved only",L"尚未安装：仅保存设置");
-    s=ui_replace(s,L"done in DWM",L"已在系统窗口中生效");
-    s=ui_replace(s,L"title_bars: off, the helper stopped (windows have their own backdrops back)",L"标题栏玻璃：已关闭，辅助进程已停止（窗口恢复系统默认背景）");
-    s=ui_replace(s,L"title_bars: off from the next sign-in; stopping the helper FAILED",L"标题栏玻璃：将在下次登录时关闭；停止辅助进程失败");
-    s=ui_replace(s,L"title_bars: off from the next sign-in (the stop was not approved)",L"标题栏玻璃：将在下次登录时关闭（未确认管理员权限）");
-    s=ui_replace(s,L"title_bars: on, the task started (it starts the helper)",L"标题栏玻璃：已开启，计划任务已启动");
-    s=ui_replace(s,L"title_bars: on from the next sign-in",L"标题栏玻璃：将在下次登录时开启");
-    s=ui_replace(s,L"title_bars: saved, but the DWM fake glass is not installed",L"标题栏玻璃：已保存，但窗口玻璃（高级）尚未安装");
-    s=ui_replace(s,L"dwm: off, taken out of DWM",L"窗口玻璃（高级）：已关闭，并从系统中移除");
-    s=ui_replace(s,L"dwm: off from the next sign-in, but the detach FAILED",L"窗口玻璃（高级）：将在下次登录时关闭，但卸载失败");
-    s=ui_replace(s,L"dwm: off from the next sign-in (the detach was not approved)",L"窗口玻璃（高级）：将在下次登录时关闭（未确认管理员权限）");
-    s=ui_replace(s,L"dwm: on, the task started (if DWM drew Acrylic since it last started, the fake glass waits for the next sign-in, and title bars keep their own look until then)",L"窗口玻璃（高级）：已开启，计划任务已启动");
-    s=ui_replace(s,L"dwm: on from the next sign-in",L"窗口玻璃（高级）：将在下次登录时开启");
-    s=ui_replace(s,L"dwm: saved, but the DWM fake glass is not installed (startup.ps1 -Action install ... -AllowDwmFakeGlass -DwmDirectory <build>)",L"窗口玻璃（高级）：已保存设置，但尚未安装");
-    s=ui_replace(s,L"dwm: saved, but the DWM fake glass is not installed",L"窗口玻璃（高级）：已保存设置，但尚未安装");
-    s=ui_replace(s,L"look saved:",L"外观已保存：");
-    s=ui_replace(s,L"blur=",L"模糊 ");
-    s=ui_replace(s,L"frost=off",L"磨砂关闭");
-    s=ui_replace(s,L"frost=",L"磨砂 ");
-    s=ui_replace(s,L": done in DWM",L"；已在系统窗口中生效");
-    s=ui_replace(s,L"rule added:",L"规则已添加：");
-    s=ui_replace(s,L"rule removed:",L"规则已删除：");
-    s=ui_replace(s,L" except ",L" 排除窗口 ");
-    s=ui_replace(s,L" take ",L" 整个背景使用 ");
-    s=ui_replace(s,L" exe=",L" 程序 ");
-    s=ui_replace(s,L" class=",L" 窗口类 ");
-    s=ui_replace(s,L" package=",L" 应用包 ");
-    s=ui_replace(s,L"clear-crash:",L"已重新允许：");
-    s=ui_replace(s,L"no answer in time",L"等待超时，未收到结果");
-    s=ui_replace(s,L"DWM fake glass",L"窗口玻璃（高级）");
-    s=ui_replace(s,L"DWM",L"窗口玻璃");
-    s=ui_replace(s,L"title bars",L"标题栏玻璃");
-    s=ui_replace(s,L"not running",L"未运行");
-    s=ui_replace(s,L"running",L"运行中");
-    return ui_plain(s);
-}
-static std::wstring translate_dwm_text(std::wstring const& raw,bool keep_lines) {
-    std::wstring out;
-    for(size_t start=0;start<raw.size();) {
-        auto end=raw.find(L'\n',start); if(end==std::wstring::npos) end=raw.size();
-        auto line=translate_dwm_line(raw.substr(start,end-start)); start=end+1;
-        if(line.empty()) continue;
-        if(!out.empty()) out+=keep_lines ? L"\n" : L" ";
-        out+=line;
-    }
-    return out;
-}
-// The DWM page's details: style.ps1 dwm's own report (the task, the copy, the switch, title bars, look, rules), read
-// by the window's process when the page opens and after a change.
-static void read_dwm_details() {
-    if(g_pwsh.empty()) return;
-    const auto exe=g_pwsh; const auto args=L"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "+quote(script(L"mods\\liquid-glass-taskbar\\runtime\\style.ps1"))+L" dwm";
-    post_job([exe,args]{
-        const auto r=run(exe,args,60000);
-        auto* text=new std::wstring(r.timed_out ? std::wstring(L"等待超时，未收到结果") : translate_dwm_text(widen(r.out),true));
-        if(!PostMessageW(g_window,msg_dwm_details,0,LPARAM(text))) delete text;
-    },false);
-}
-// What a DWM change said, for the page: style.ps1's lines but its summary ("dwm=on title_bars=on (installed)").
-static std::wstring dwm_said(Done const& done) {
-    if(done.result.timed_out) return L"等待超时，未收到结果";
-    std::wstring out; const auto text=widen(done.result.out);
-    for(size_t start=0;start<text.size();) {
-        auto end=text.find(L'\n',start); if(end==std::wstring::npos) end=text.size();
-        auto line=text.substr(start,end-start); start=end+1; if(!line.empty() && line.back()==L'\r') line.pop_back();
-        if(line.empty() || (line.rfind(L"dwm=",0)==0 && line.find(L" title_bars=")!=std::wstring::npos)) continue;
-        line=translate_dwm_line(line);
-        if(line.empty()) continue;
-        out+=(out.empty() ? L"" : L" ")+line;
-    }
-    if(out.size()>600) out=out.substr(0,600)+L"…";
-    return out.empty() ? L"操作失败（退出码 "+std::to_wstring(done.result.code)+L"）" : out;
+// The same state, one line lower, as the thing to do about it: injection refused → an administrator (「恢复玻璃」),
+// the keeper down → the master switch, a wait → nothing. Empty while the glass renders or nothing is set up yet.
+static std::wstring glass_row_advice(State const& s) {
+    if(glass_running(s)) return {};
+    if(!s.consent) return lg_text::adv_switch; // the set-up page is the real answer, the switch still explains it
+    if(!s.enabled) return lg_text::adv_switch;
+    if(!s.keeper_alive) return lg_text::adv_no_keeper;
+    if(s.phase==L"native" || s.phase==L"fallback") return lg_text::adv_admin;
+    if(!s.reason.empty() && (s.reason.find(L"unconfirmed cleanup")!=std::wstring::npos || s.reason.find(L"reconnect refused")!=std::wstring::npos))
+        return lg_text::adv_admin;
+    if(s.phase==L"starting" || s.phase==L"waiting") return lg_text::adv_retry;
+    if(s.phase==L"failed") return lg_text::adv_failed;
+    return lg_text::adv_unknown;
 }
 static void act_profile_verb(std::wstring const& verb,std::wstring const& a,std::wstring const& b=L"") {
     if(!valid_name(a) || (verb==L"rename" && !valid_name(b))) return;
@@ -1197,6 +1366,10 @@ struct Package { std::wstring version, taskbar, shell; bool found{}; };
 static Package g_package; static unsigned g_windows_build{};
 static bool g_removing{}, g_removed{}, g_uninstalling{}; // removed: its message is up, and nothing but quit is taken
 static std::wstring g_last_failure;
+// One line the home page says about what the last action did (2026-12-24; simplify-13, kept through the simplify-14
+// rollback): not a state and not a file, it only carries the words the action chose — the re-consent's "the consent is
+// written, the glass was not started". The next command clears it.
+static std::wstring g_notice;
 static std::wstring package_dir(json::JsonObject const& builds,wchar_t const* key,wchar_t const* file) {
     const auto rel=jstr(builds,key);
     if(rel.empty() || rel.find(L"..")!=std::wstring::npos || rel.find(L':')!=std::wstring::npos || rel.find(L'"')!=std::wstring::npos) return {};
@@ -1206,14 +1379,26 @@ static std::wstring package_dir(json::JsonObject const& builds,wchar_t const* ke
 static void read_package() {
     if(g_root.empty()) return;
     const auto manifest=read_json(g_root+L"\\manifest.json");
+    std::wstring manifest_version;
     if(manifest) {
-        g_package.version=jstr(manifest,L"version");
+        manifest_version=jstr(manifest,L"version");
         if(manifest.HasKey(L"builds") && manifest.GetNamedValue(L"builds").ValueType()==json::JsonValueType::Object) {
             const auto builds=manifest.GetNamedObject(L"builds");
             g_package.taskbar=package_dir(builds,L"taskbar",L"taskbar_runtime.dll");
             g_package.shell=package_dir(builds,L"shell",L"shell_glass_tap.dll");
         }
     }
+    // The product version's one source (2026-12-23; simplify-7): GLASSGLOW_VERSION says what 玻光 itself is (0.1.3).
+    // The upstream VERSION file says what the base project is (0.3.0) and is never shown as our version; the manifest
+    // can be older still. With no file, the compiled app_version is the fallback. The source is logged, never guessed.
+    std::wstring version_source=L"app_version";
+    {
+        auto v=widen(read_file(g_root+L"\\GLASSGLOW_VERSION"));
+        while(!v.empty() && (v.back()==L'\n' || v.back()==L'\r' || v.back()==L' ')) v.pop_back();
+        if(!v.empty()) { g_package.version=v; version_source=L"GLASSGLOW_VERSION"; }
+        else { g_package.version=lg_text::app_version; }
+    }
+    (void)manifest_version;
     // One state source: consent.json names the builds actually running; manifest only fills gaps.
     if(const auto consent=read_json(g_state_dir+L"\\consent.json")) {
         const auto runtime=jstr(consent,L"runtime_directory");
@@ -1222,10 +1407,9 @@ static void read_package() {
         if(!shell.empty() && exists(shell+L"\\shell_glass_tap.dll")) g_package.shell=shell;
     }
     g_package.found=!g_package.taskbar.empty();
-    if(g_package.version.empty()) { auto v=widen(read_file(g_root+L"\\VERSION")); while(!v.empty() && (v.back()==L'\n' || v.back()==L'\r' || v.back()==L' ')) v.pop_back(); g_package.version=v; }
     wchar_t build[16]{}; DWORD size=sizeof(build);
     if(RegGetValueW(HKEY_LOCAL_MACHINE,L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",L"CurrentBuildNumber",RRF_RT_REG_SZ,nullptr,build,&size)==ERROR_SUCCESS) g_windows_build=unsigned(_wtoi(build));
-    log_line(L"package: "+(g_package.found ? L"version "+g_package.version+L", taskbar "+g_package.taskbar+(g_package.shell.empty() ? L"" : L", shell "+g_package.shell) : std::wstring(L"none (no manifest.json with builds)"))+L"; Windows build "+std::to_wstring(g_windows_build));
+    log_line(L"package: "+(g_package.found ? L"version "+g_package.version+L" (from "+version_source+L"), taskbar "+g_package.taskbar+(g_package.shell.empty() ? L"" : L", shell "+g_package.shell) : std::wstring(L"none (no manifest.json with builds)"))+L"; Windows build "+std::to_wstring(g_windows_build));
 }
 static bool windows_supported() { for(unsigned b:{22631U,26100U,26200U,26300U}) if(g_windows_build==b) return true; return false; }
 static std::wstring own_exe() { wchar_t exe[MAX_PATH]{}; GetModuleFileNameW(nullptr,exe,MAX_PATH); return exe; }
@@ -1277,36 +1461,86 @@ static void act_shell_target(std::wstring const& key,std::wstring const& value) 
         run_step(what+L": start",exe,start,90000);
     });
 }
-// setup fps=N shell=0|1 flyouts=0|1 banners=0|1 jumplists=0|1 dwm=0|1, sent by the Set up page once the three
+// setup fps=N shell=0|1 flyouts=0|1 banners=0|1 jumplists=0|1, sent by the Set up page once the three
 // consents the taskbar glass needs are ticked. The builds come from the release folder's manifest, never from the
 // command. As INSTALL.md's lines, in order, stopping at the first that fails: the folder unblocked, the shell glass
-// build made readable by the shell hosts, startup.ps1 -Action install with the choices and this panel (a UAC prompt for
-// the DWM part), then started.
+// build made readable by the shell hosts, startup.ps1 -Action install with the choices and this panel, then started.
+// The install is one command and one sequence of steps (2026-12-24; simplify-12). The Set up page and the home page's
+// "re-consent" button differ only in where the choices come from — the page's ticks, or consent.json's own values — never
+// in what is run.
+struct InstallChoices {
+    std::wstring fps, taskbar, shell;
+    bool shell_on{}, flyouts{}, banners{}, jumplists{};
+    bool diag{}, capture{}, native_bg{};
+};
+static bool known_fps(std::wstring const& fps) { return fps==L"30" || fps==L"60" || fps==L"120" || fps==L"144" || fps==L"240"; }
+static std::wstring install_command(InstallChoices const& c) {
+    std::wstring install=pwsh_file(L"mods\\liquid-glass-taskbar\\runtime\\startup.ps1")+L" -Action install -RuntimeDirectory "+quote(c.taskbar)+L" -FramesPerSecond "+c.fps;
+    if(c.diag) install+=L" -ExclusiveDiagnosticsOwner";
+    if(c.capture) install+=L" -AllowWholeTaskbarCaptureExclusion";
+    if(c.native_bg) install+=L" -AllowNativeBackgroundReplacement";
+    if(c.shell_on && !c.shell.empty()) install+=L" -ShellGlassDirectory "+quote(c.shell)+L" -AllowShellGlass"+(c.flyouts ? L" -AllowShellFlyouts" : L"")+(c.banners ? L" -AllowShellBanners" : L"")+(c.jumplists ? L" -AllowJumpLists" : L"");
+    install+=L" -PanelPath "+quote(own_exe())+L" -StateDirectory "+quote(g_state_dir);
+    return install;
+}
+// The steps, run inside a job (the caller owns the pending count). False stops at the first failed step.
+static bool install_steps(InstallChoices const& c,std::wstring const& what,bool start_after) {
+    const auto install=install_command(c);
+    std::wstring root=g_root; std::wstring escaped; for(auto ch:root) { escaped+=ch; if(ch==L'\'') escaped+=L'\''; }
+    const auto unblock=L"-NoProfile -NonInteractive -Command \"Get-ChildItem -LiteralPath '"+escaped+L"' -Recurse -File | Unblock-File\"";
+    const auto grant=pwsh_file(L"mods\\liquid-glass-start-menu\\runtime\\grant_access.ps1")+L" -Directory "+quote(c.shell);
+    const auto start=pwsh_file(L"mods\\liquid-glass-taskbar\\runtime\\startup.ps1")+L" -Action launch -SettleSeconds 0 -StateDirectory "+quote(g_state_dir);
+    if(!run_step(what+L": unblock the folder",g_pwsh,unblock,120000)) return false;
+    if(c.shell_on && !c.shell.empty() && !run_step(what+L": the shell glass build readable by the shell hosts",g_pwsh,grant,120000)) return false;
+    if(!run_step(what+L": install",g_pwsh,install,600000)) return false;
+    if(start_after) run_step(what+L": start",g_pwsh,start,240000);
+    return true;
+}
 static void act_setup(std::wstring const& arguments) {
     std::map<std::wstring,std::wstring> v;
     for(size_t start=0;start<arguments.size();) { auto end=arguments.find(L' ',start); if(end==std::wstring::npos) end=arguments.size(); const auto t=arguments.substr(start,end-start); start=end+1; const auto eq=t.find(L'='); if(eq!=std::wstring::npos) v[t.substr(0,eq)]=t.substr(eq+1); }
     auto flag=[&](wchar_t const* k){ return v[k]==L"1"; };
     const auto fps=v[L"fps"];
-    if(fps!=L"30" && fps!=L"60" && fps!=L"120" && fps!=L"144" && fps!=L"240") { log_line(L"setup: refused: "+arguments); return; }
+    if(!known_fps(fps)) { log_line(L"setup: refused: "+arguments); return; }
     if(g_pwsh.empty() || !g_package.found || g_state.consent) { log_line(L"setup: refused (no pwsh, no release folder, or set up already)"); return; }
-    const bool shell=flag(L"shell") && !g_package.shell.empty();
-    std::wstring install=pwsh_file(L"mods\\liquid-glass-taskbar\\runtime\\startup.ps1")+L" -Action install -RuntimeDirectory "+quote(g_package.taskbar)
-        +L" -FramesPerSecond "+fps+L" -ExclusiveDiagnosticsOwner -AllowWholeTaskbarCaptureExclusion -AllowNativeBackgroundReplacement";
-    if(shell) install+=L" -ShellGlassDirectory "+quote(g_package.shell)+L" -AllowShellGlass"+(flag(L"flyouts") ? L" -AllowShellFlyouts" : L"")+(flag(L"banners") ? L" -AllowShellBanners" : L"")+(flag(L"jumplists") ? L" -AllowJumpLists" : L"");
-    install+=L" -PanelPath "+quote(own_exe())+L" -StateDirectory "+quote(g_state_dir);
-    std::wstring root=g_root; std::wstring escaped; for(auto c:root) { escaped+=c; if(c==L'\'') escaped+=L'\''; }
-    const auto unblock=L"-NoProfile -NonInteractive -Command \"Get-ChildItem -LiteralPath '"+escaped+L"' -Recurse -File | Unblock-File\"";
-    const auto grant=pwsh_file(L"mods\\liquid-glass-start-menu\\runtime\\grant_access.ps1")+L" -Directory "+quote(g_package.shell);
-    const auto start=pwsh_file(L"mods\\liquid-glass-taskbar\\runtime\\startup.ps1")+L" -Action launch -SettleSeconds 0 -StateDirectory "+quote(g_state_dir);
+    InstallChoices c; c.fps=fps; c.taskbar=g_package.taskbar; c.shell=g_package.shell;
+    c.shell_on=flag(L"shell") && !g_package.shell.empty();
+    c.flyouts=flag(L"flyouts"); c.banners=flag(L"banners"); c.jumplists=flag(L"jumplists");
+    c.diag=c.capture=c.native_bg=true; // the page's button stays disabled until the three consents are ticked
     log_line(L"setup: "+arguments);
-    post_job([exe=g_pwsh,unblock,grant,install,start,shell]{
-        if(!run_step(L"setup: unblock the folder",exe,unblock,120000)) return;
-        if(shell && !run_step(L"setup: the shell glass build readable by the shell hosts",exe,grant,120000)) return;
-        if(!run_step(L"setup: install",exe,install,600000)) return;
-        run_step(L"setup: start",exe,start,240000);
+    post_job([c]{
+        if(install_steps(c,L"setup",true)) return;
+        g_last_failure=L"setup: a step failed (see the log)"; PostMessageW(g_window,msg_changed,0,0);
     });
 }
-// remove: startup.ps1 -Action remove (the sign-in start, the Start menu entry, the DWM part with a UAC prompt), then
+// re-consent (2026-12-24; simplify-12): the home page's one button, shown while consent.json names another panel binary.
+// It reruns the install with the values the consent already holds, so a replaced panel is written into the consent instead
+// of failing silently at the next sign-in. No glass is started: the one that runs keeps rendering.
+static std::atomic<bool> g_reconsent_busy{false};
+static void act_reconsent() {
+    if(g_reconsent_busy.exchange(true)) return;
+    const auto consent=read_json(g_state_dir+L"\\consent.json");
+    if(!g_state.consent || !consent) { log_line(L"reconsent: refused (no consent to refresh)"); g_reconsent_busy=false; return; }
+    const std::wstring fps=std::to_wstring(int(jnum(consent,L"frames_per_second")));
+    if(g_pwsh.empty() || !known_fps(fps)) { log_line(L"reconsent: refused (no PowerShell 7 or an unknown fps "+fps+L")"); g_reconsent_busy=false; return; }
+    InstallChoices c; c.fps=fps;
+    c.taskbar=jstr(consent,L"runtime_directory"); c.shell=jstr(consent,L"shell_glass_directory");
+    c.shell_on=jbool(consent,L"shell_glass") && !c.shell.empty();
+    c.flyouts=jbool(consent,L"shell_flyouts"); c.banners=jbool(consent,L"shell_banners"); c.jumplists=jbool(consent,L"shell_jumplists");
+    c.diag=jbool(consent,L"exclusive_diagnostics_owner"); c.capture=jbool(consent,L"whole_taskbar_capture_exclusion"); c.native_bg=jbool(consent,L"native_background_replacement");
+    if(c.taskbar.empty()) { log_line(L"reconsent: refused (the consent names no taskbar build)"); g_reconsent_busy=false; return; }
+    log_line(L"reconsent: click; the consent names "+(g_state.consent_panel_sha.empty() ? std::wstring(L"no panel") : g_state.consent_panel_sha)+L", this panel is "+g_self_sha);
+    post_job([c]{
+        if(install_steps(c,L"reconsent",false)) {
+            if(g_last_failure.rfind(L"reconsent",0)==0) g_last_failure.clear();
+            g_notice=lg_text::reconsent_done; // the card goes with the consent; the page still says what this did not do
+            log_line(L"reconsent: done; the consent names this panel now");
+        } else { g_last_failure=L"reconsent: a step failed (see the log)"; log_line(g_last_failure); }
+        g_reconsent_busy=false;
+        PostMessageW(g_window,msg_changed,0,0); // the home page reads the new consent at once, so the button goes as it should
+    });
+}
+// remove: startup.ps1 -Action remove (the sign-in start and the Start menu entry), then
 // always_on.ps1 -Action stop. If the removal fails (a declined prompt), nothing is stopped. Done, the panel says to sign
 // out before deleting the folder, and quits.
 static constexpr UINT msg_removed=WM_APP+8;
@@ -1348,7 +1582,7 @@ static void act_retry() {
     command_job(L"retry",g_state.session_host(),L"--command "+g_state.session+L" retry",15000);
 }
 
-// The state as text: the Status page's cards, and the report copied for an issue.
+// The state as text for the copied report (the home page no longer draws these as cards: simplify-17).
 static std::wstring host_name(std::wstring const& key) {
     for(auto const& [k,v]:lg_text::host_names) if(key==k) return v;
     return key;
@@ -1385,11 +1619,6 @@ static std::vector<std::pair<std::wstring,std::wstring>> status_sections(State c
         if(i<s.shell_last.size() && !s.shell_last[i].empty()) shell+=L"（"+plain_reason(s.shell_last[i])+L"）";
     }
     out.emplace_back(t::card_shell,shell.empty() ? std::wstring(t::st_not_started) : shell);
-    std::wstring dwm;
-    if(!s.dwm_installed) dwm=t::st_not_installed;
-    else dwm=std::wstring(t::st_dwm_switch)+(s.dwm_on ? t::on_word : t::off_word)+t::st_dwm_titles+(s.title_bars ? t::on_word : t::off_word)
-        +L"\n"+t::st_dwm_in+(s.dwm_in ? t::yes_word : t::no_word)+(s.dwm_blind ? t::st_dwm_blind : L"");
-    out.emplace_back(t::card_dwm,dwm);
     out.emplace_back(t::card_sign_in,std::wstring(s.shortcut ? t::on_cap : t::off_cap)+(s.consent ? t::st_consent_saved+std::to_wstring(s.consent_fps)+t::st_fps : std::wstring(t::st_not_set_up)));
     return out;
 }
@@ -1408,32 +1637,33 @@ static void act_report() {
 }
 
 // What the window shows, copied under a lock for its own thread.
-struct View { State state; std::vector<Profile> profiles; int pending{}; std::wstring last_failure, dwm_result, dwm_details; };
+struct View { State state; std::vector<Profile> profiles; int pending{}; std::wstring last_failure, notice; };
 static std::mutex g_view_lock; static View g_view;
-static std::wstring g_dwm_result, g_dwm_details; // the last DWM change's words; style.ps1 dwm's report
 // The window runs as a process of its own (GlassGlow.exe --window), so the tray never loads XAML (P5). There its
-// changes go to the tray's queue, and the tray sends back how many are pending and the last failure.
-static bool g_window_process{}; static int g_remote_pending{}; static std::wstring g_remote_failure, g_remote_dwm;
+// changes go to the tray's queue, and the tray sends back how many are pending, the last failure and the one notice.
+static bool g_window_process{}; static int g_remote_pending{}; static std::wstring g_remote_failure;
 static void notify_window();
 static void open_window();
 static void close_window();
 static void publish_view() {
     { std::lock_guard lock(g_view_lock); g_view.state=g_state; g_view.profiles=g_profiles; g_view.pending=g_pending+g_remote_pending;
-      g_view.last_failure=g_remote_failure.empty() ? g_last_failure : g_remote_failure;
-      g_view.dwm_result=g_remote_dwm.empty() ? g_dwm_result : g_remote_dwm; g_view.dwm_details=g_dwm_details; }
+      g_view.last_failure=g_remote_failure.empty() ? g_last_failure : g_remote_failure; g_view.notice=g_notice; }
     notify_window();
 }
 static void act_open() { open_window(); }
 
-enum : UINT { id_open=1, id_pause, id_resume, id_sign_in, id_logs, id_quit, id_backdrop=20, id_profile=100 };
+enum : UINT { id_open=1, id_pause, id_resume, id_reset, id_sign_in, id_logs, id_quit, id_backdrop=20, id_profile=100 };
 static void show_menu(POINT at) {
     const HMENU menu=CreatePopupMenu(), profiles=CreatePopupMenu(), backdrop=CreatePopupMenu();
     AppendMenuW(menu,MF_STRING,id_open,lg_text::menu_open); SetMenuDefaultItem(menu,id_open,FALSE);
     AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
-    // The glass is running when the keeper is and the session's rendering is on (2026-12-23; simplify-5: OFF leaves
-    // the keeper up and only disables rendering, so the menu says "ON" from the switch, not the keeper alone).
-    const bool running=g_state.keeper_alive && g_state.enabled;
+    // The glass is running under the one predicate the row and the icon use (2026-12-24; simplify-12): the tray said
+    // "pause" while the keeper was up but its phase was native, which is the same lie the home row had.
+    const bool running=glass_running(g_state);
     AppendMenuW(menu,MF_STRING|(g_state.consent ? 0 : MF_GRAYED),running ? id_pause : id_resume,running ? lg_text::menu_pause : lg_text::menu_resume);
+    // Reset (2026-12-24; simplify-10): the menu says the item is there, so the acceptance log can show it without a click.
+    AppendMenuW(menu,MF_STRING|(g_state.consent ? 0 : MF_GRAYED),id_reset,lg_text::menu_reset);
+    log_line(std::wstring(L"menu: ")+lg_text::menu_reset+L" item added (id="+std::to_wstring(id_reset)+L", "+(g_state.consent ? L"enabled" : L"greyed until the consent")+L")");
     if(g_profiles.empty()) AppendMenuW(profiles,MF_STRING|MF_GRAYED,0,lg_text::menu_profiles_none);
     for(size_t i=0;i<g_profiles.size();++i) {
         const auto& p=g_profiles[i];
@@ -1464,6 +1694,7 @@ static void show_menu(POINT at) {
     case id_open: act_open(); break;
     case id_pause: act_pause(); break;
     case id_resume: act_resume(); break;
+    case id_reset: act_reset(); break;
     case id_sign_in: act_sign_in(!g_state.shortcut); break;
     case id_logs: act_logs(); break;
     case id_quit: act_quit(); break;
@@ -1480,12 +1711,14 @@ static POINT menu_point() {
 static void do_command(std::wstring const& line) {
     log_line(L"do: "+line);
     const auto sp=line.find(L' '); const auto verb=line.substr(0,sp); const auto arg=sp==std::wstring::npos ? std::wstring() : line.substr(sp+1);
+    if(verb!=L"reconsent") g_notice.clear(); // the notice was about the last action; this one replaces it
     // Removed (S7): its message's own loop still hands commands here; only quit is taken.
     if(g_removed && verb!=L"quit") { log_line(L"do: not taken: Liquid Glass is removed"); return; }
     if(verb==L"open") act_open();
     else if(verb==L"menu") show_menu(menu_point());
     else if(verb==L"pause") act_pause();
     else if(verb==L"resume") act_resume();
+    else if(verb==L"reset") act_reset();
     else if(verb==L"profile" && !arg.empty()) act_profile(arg);
     else if(verb==L"backdrop" && (arg==L"auto" || arg==L"live" || arg==L"still")) act_backdrop(arg);
     else if(verb==L"signin" && (arg==L"on" || arg==L"off")) act_sign_in(arg==L"on");
@@ -1497,8 +1730,8 @@ static void do_command(std::wstring const& line) {
     else if(verb==L"shell-target") { const auto sp2=arg.find(L' '); if(sp2!=std::wstring::npos) act_shell_target(arg.substr(0,sp2),arg.substr(sp2+1)); }
     else if(verb==L"style") { const auto eq=arg.find(L'='); if(eq!=std::wstring::npos) act_style(arg.substr(0,eq),arg.substr(eq+1)); }
     else if(verb==L"look") act_look(arg);
-    else if(verb==L"dwm") act_dwm(arg);
     else if(verb==L"setup") act_setup(arg);
+    else if(verb==L"reconsent") act_reconsent();
     else if(verb==L"remove") act_remove();
     else if(verb==L"uninstall") act_uninstall();
     else if(verb==L"disclosure") act_open_file(g_root+L"\\DISCLOSURE.md");
@@ -1526,7 +1759,7 @@ static void watch() {
         for(auto* p=reinterpret_cast<FILE_NOTIFY_INFORMATION*>(buffer);got;) {
             const std::wstring name(p->FileName,p->FileNameLength/sizeof(wchar_t));
             const bool json_file=name.size()>5 && name.ends_with(L".json");
-            if(json_file || name==L"style.txt" || name==L"surfaces.txt" || name==L"shell-targets.txt" || name==L"profile.txt" || name==L"dwm.txt" || name.rfind(L"profiles\\",0)==0) relevant=true;
+            if(json_file || name==L"style.txt" || name==L"surfaces.txt" || name==L"shell-targets.txt" || name==L"profile.txt" || name.rfind(L"profiles\\",0)==0) relevant=true;
             if(!p->NextEntryOffset) break; p=reinterpret_cast<FILE_NOTIFY_INFORMATION*>(reinterpret_cast<char*>(p)+p->NextEntryOffset);
         }
         if(relevant) PostMessageW(g_window,msg_changed,0,0);
@@ -1553,11 +1786,13 @@ static LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM w,LPARAM l) 
         std::wstring reason=strip_ansi(last_line(done->result.out));
         if(reason.rfind(L"FAIL ",0)==0) reason=reason.substr(5);
         // The Look page's own message: the reason first, never the long list of keys (2026-12-23).
+        // The resume messages are whole Chinese sentences the user reads (2026-12-24): they go up as they are, because the
+        // verb in front of them put the English word "resume: " into that line.
         const auto said=done->what==L"look" ? std::wstring(L"外观参数：")+(!done->note.empty() ? done->note : done->result.timed_out ? std::wstring(L"没有按时回答") : reason.empty() ? std::wstring(L"命令没有回答") : reason)
+            : done->what==L"resume" ? (done->result.timed_out ? std::wstring(L"没有按时回答") : reason.empty() ? std::wstring(L"命令没有回答") : reason)
             : done->what+L": "+(done->result.timed_out ? L"no answer in time" : reason);
         if(!done->ok) balloon(lg_text::failed_title,said);
         g_last_failure=done->ok ? std::wstring() : said;
-        if(done->what.rfind(L"dwm ",0)==0) g_dwm_result=dwm_said(*done);
         refresh();
         // The profiles again: after a look change too (the active one is marked changed), once no other is waiting.
         if(done->what.rfind(L"profile",0)==0 || done->what==L"resume" || (done->what.rfind(L"look",0)==0 && !look_queued())) read_profiles();
@@ -1566,6 +1801,10 @@ static LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM w,LPARAM l) 
     case msg_profiles: { std::unique_ptr<std::vector<Profile>> list(reinterpret_cast<std::vector<Profile>*>(l)); if(!list->empty()) g_profiles=*list; publish_view(); return 0; }
     case WM_COPYDATA: {
         auto const* data=reinterpret_cast<COPYDATASTRUCT const*>(l);
+        // Which build runs here (2026-12-24; simplify-21): a fresh start asks this before it hands anything over, so a start of
+        // another build ends this panel and takes its place instead of being swallowed by it. The answer is the build id above
+        // the pid, sent back as the sent message's result. A panel from before this question does not answer at all.
+        if(data && data->dwData==0x4C49 && data->cbData==0) return LRESULT((panel_build_id()<<32)|GetCurrentProcessId());
         // Run after the sender has its answer: a menu or a dialog inside another process's sent message misbehaves.
         if(data && data->dwData==0x4C47 && data->cbData<=8192) { // a Look page's Revert holds every key
             auto* text=new std::wstring(static_cast<wchar_t const*>(data->lpData),data->cbData/sizeof(wchar_t));
@@ -1583,12 +1822,6 @@ static LRESULT CALLBACK window_proc(HWND window,UINT message,WPARAM w,LPARAM l) 
         NOTIFYICONDATAW nid{}; nid.cbSize=sizeof(nid); nid.hWnd=window; nid.uID=1; Shell_NotifyIconW(NIM_DELETE,&nid);
         MessageBoxW(nullptr,lg_text::removed_text,lg_text::removed_title,MB_OK|MB_ICONINFORMATION|MB_SETFOREGROUND|MB_TOPMOST);
         PostMessageW(window,WM_CLOSE,0,0); return 0;
-    }
-    case msg_dwm_details: {
-        std::unique_ptr<std::wstring> text(reinterpret_cast<std::wstring*>(l));
-        while(!text->empty() && (text->back()==L'\n' || text->back()==L'\r' || text->back()==L' ')) text->pop_back();
-        std::wstring clean; for(auto c:*text) if(c!=L'\r') clean+=c;
-        g_dwm_details=clean; publish_view(); return 0;
     }
     case WM_TIMER:
         if(w==timer_debounce) { KillTimer(window,timer_debounce); const bool profiles_before=!g_profiles.empty(); refresh(); if(profiles_before) read_profiles(); }
@@ -1619,6 +1852,25 @@ static std::wstring find_root() {
         if(exists(dir+L"\\mods\\liquid-glass-taskbar\\runtime\\startup.ps1")) return dir;
     }
     return {};
+}
+
+// The elevated half of 恢复玻璃 (2026-12-24): Windows starts GlassGlow.exe itself with --launch-keeper, so the program the
+// prompt authorizes has a GUI subsystem and never owns a console — that console, drawn behind the prompt while the target was
+// pwsh.exe, is the black frame the user saw. This instance sets the paths, runs the same launch the ordinary start runs
+// through run() (CREATE_NO_WINDOW, output captured), writes what it did to the panel log, and exits: no tray, no window, no
+// watcher, and no single-instance gate, because it is not a second panel but the launch the prompt authorized.
+static int launch_keeper_elevated() {
+    wchar_t local[MAX_PATH]{}; GetEnvironmentVariableW(L"LOCALAPPDATA",local,MAX_PATH);
+    g_data=std::wstring(local)+L"\\GlassGlow"; g_state_dir=g_data+L"\\always-on"; g_log_path=g_data+L"\\panel-log.txt";
+    CreateDirectoryW(g_data.c_str(),nullptr);
+    g_root=find_root(); g_pwsh=find_pwsh();
+    log_line(L"===== launch-keeper (elevated pid "+std::to_wstring(GetCurrentProcessId())+L"); root "+(g_root.empty() ? L"NOT FOUND" : g_root)
+        +L"; pwsh "+(g_pwsh.empty() ? L"not found" : g_pwsh));
+    if(g_root.empty() || g_pwsh.empty()) { log_line(L"launch-keeper: no root and no pwsh; nothing started"); return 2; }
+    const auto r=run(g_pwsh,keeper_launch_arguments(),60000);
+    log_line(L"launch-keeper: the launch ran: exit "+std::to_wstring(r.code)+(r.timed_out ? L" (timed out)" : L"")+L", started "
+        +(r.started ? L"yes" : L"no")+L": "+last_line(r.out));
+    return r.started && !r.timed_out && r.code==0 ? 0 : 1;
 }
 
 // State directory migration: %LOCALAPPDATA%\LiquidGlass -> %LOCALAPPDATA%\GlassGlow. The whole tree is copied only
@@ -1684,10 +1936,14 @@ static bool common_start(HINSTANCE instance,wchar_t const* class_name,std::wstri
         EnumDisplayMonitors(nullptr,nullptr,[](HMONITOR,HDC,LPRECT,LPARAM v)->BOOL {++*reinterpret_cast<unsigned*>(v); return TRUE;},reinterpret_cast<LPARAM>(&monitors));
         const bool admin=IsUserAnAdmin()!=FALSE;
         log_line(L"compat self-check: Windows build "+std::to_wstring(g_windows_build)
-            +(windows_supported() ? L" supported" : L" NOT supported (22631/26100/26200/26300); taskbar glass stays native")
+            +(windows_supported() ? L" supported" : L" not adapted (22631/26100/26200/26300): warning, trying anyway; if the session cannot hold, the taskbar stays native")
             +L"; monitors "+std::to_wstring(monitors)+(monitors==1 ? L"" : L" (multi-display: taskbar glass stays native)")
             +L"; admin "+(admin ? L"yes" : L"no")
             +(g_windows_build==26300 && !admin ? L" (26H2 may need admin for taskbar glass)" : L""));
+        // The remembered start (2026-12-23; simplify-8): the panel itself never asks to be elevated; whoever starts it decides.
+        // What it remembers is which kind of start the keeper needed, so the switches and the tray never ask twice.
+        { const auto mode=read_start_mode();
+          log_line(L"mode: panel runs "+(admin ? std::wstring(L"elevated") : std::wstring(L"normal"))+L", remembered keeper start "+(mode.empty() ? std::wstring(L"none yet (the first start decides)") : mode)); }
     }
     g_taskbar_created=RegisterWindowMessageW(L"TaskbarCreated");
     WNDCLASSEXW wc{}; wc.cbSize=sizeof(wc); wc.lpfnWndProc=window_proc; wc.hInstance=instance; wc.lpszClassName=class_name;
@@ -1702,27 +1958,65 @@ static bool common_start(HINSTANCE instance,wchar_t const* class_name,std::wstri
 
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
     int argc=0; wchar_t** argv=CommandLineToArgvW(GetCommandLineW(),&argc);
-    std::wstring command, window_theme; bool sign_in=false, window_mode=false;
+    std::wstring command, window_theme; bool sign_in=false, window_mode=false, launch_keeper=false;
     for(int i=1;i<argc;++i) {
         const std::wstring_view a=argv[i];
         if(a==L"--do") { for(int j=i+1;j<argc;++j) { if(!command.empty()) command+=L' '; command+=argv[j]; } break; }
         if(a==L"--sign-in") sign_in=true;
         if(a==L"--window-theme" && i+1<argc) window_theme=argv[++i];
         if(a==L"--window") window_mode=true;
+        if(a==L"--launch-keeper") launch_keeper=true;
     }
     LocalFree(argv);
+    // The launch the administrator prompt authorized (2026-12-24): before the single-instance gate, because this instance is
+    // not a second panel — it starts the keeper and exits, and the running panel is the one that asked for it.
+    if(launch_keeper) return launch_keeper_elevated();
     if(window_theme==L"dark" || window_theme==L"light") lg_window::g_theme_option=window_theme;
     if(window_mode) return lg_window::process_main(instance);
-    // One panel per user session: a second start passes its command (or "open") to the first.
+    // One panel per user session: a second start passes its command (or "open") to the first. A start of another build does
+    // not (2026-12-24; simplify-21): it asks the running panel which build it is, and when that is not this one it ends that
+    // panel — the tray alone, the way the icon's own exit ends it, so the keeper, the session and the glass carry on — waits
+    // for it to let the gate go, and goes on to be the panel itself. The user does nothing. A panel from before this question
+    // gives no answer and is read as another build, so the first start of the new build replaces the old one by itself.
+    // A command (--do quit has to quit) and a sign-in or Resume start are never takeovers: they keep handing over.
     const HANDLE single=CreateMutexW(nullptr,TRUE,L"Local\\LiquidGlassPanel");
     if(GetLastError()==ERROR_ALREADY_EXISTS) {
+        // The log's own path before common_start would set it: this branch can end another panel, and that has to be on record.
+        if(g_log_path.empty()) {
+            wchar_t local[MAX_PATH]{}; GetEnvironmentVariableW(L"LOCALAPPDATA",local,MAX_PATH);
+            g_data=std::wstring(local)+L"\\GlassGlow"; g_state_dir=g_data+L"\\always-on"; g_log_path=g_data+L"\\panel-log.txt";
+        }
         if(sign_in && command.empty()) return 0; // started again at sign-in or by Resume: the running one stays as it is
         const HWND first=FindWindowW(L"LiquidGlassPanel",nullptr);
         if(!first) return 3;
-        const std::wstring text=command.empty() ? std::wstring(L"open") : command;
-        COPYDATASTRUCT data{0x4C47,DWORD(text.size()*sizeof(wchar_t)),const_cast<wchar_t*>(text.c_str())};
-        DWORD_PTR result=0; SendMessageTimeoutW(first,WM_COPYDATA,0,LPARAM(&data),SMTO_ABORTIFHUNG,5000,&result);
-        return 0;
+        COPYDATASTRUCT ask{0x4C49,0,nullptr};
+        DWORD_PTR who=0;
+        // No answer (a timeout, or a build that ignores the question) leaves who at 0 and is read as another build below.
+        SendMessageTimeoutW(first,WM_COPYDATA,0,LPARAM(&ask),SMTO_ABORTIFHUNG,3000,&who);
+        // who holds the gate: the build id above the pid, or nothing when the answer came back without one (a build from before
+        // this question answers WM_COPYDATA all the same, with TRUE, so a non-zero answer is not a build id on its own).
+        const unsigned long long their_build=who>0xFFFFFFFFull ? (static_cast<unsigned long long>(who)>>32) : 0ull;
+        const unsigned long long this_build=panel_build_id();
+        const DWORD their_pid=their_build ? DWORD(who&0xFFFFFFFFu) : 0;
+        if(command.empty() && !sign_in && their_build!=this_build) {
+            log_line(L"takeover: the running panel is "
+                +(their_build ? L"pid "+std::to_wstring(their_pid)+L", build "+std::to_wstring(their_build) : std::wstring(L"a build from before the hand-over"))
+                +L", this start is build "+std::to_wstring(this_build)+L": ending it and taking its place");
+            PostMessageW(first,WM_CLOSE,0,0); // the tray goes, the glass runs on: the same end as the icon's quit, less the stop
+            const ULONGLONG began=GetTickCount64();
+            const DWORD taken=WaitForSingleObject(single,30000);
+            if(taken!=WAIT_OBJECT_0 && taken!=WAIT_ABANDONED) {
+                log_line(L"takeover: the running panel did not let go within 30 s"
+                    +(their_pid ? L" (pid "+std::to_wstring(their_pid)+L")" : std::wstring())+L"; nothing started");
+                return 4;
+            }
+            log_line(L"takeover: it was gone after "+std::to_wstring((GetTickCount64()-began)/1000)+L" s; this build is the panel now");
+        } else {
+            const std::wstring text=command.empty() ? std::wstring(L"open") : command;
+            COPYDATASTRUCT data{0x4C47,DWORD(text.size()*sizeof(wchar_t)),const_cast<wchar_t*>(text.c_str())};
+            DWORD_PTR result=0; SendMessageTimeoutW(first,WM_COPYDATA,0,LPARAM(&data),SMTO_ABORTIFHUNG,5000,&result);
+            return 0;
+        }
     }
     if(!command.empty()) return 2; // --do with no panel running
     if(!common_start(instance,L"LiquidGlassPanel",sign_in ? L"panel start at sign-in" : L"panel start")) return 1;
@@ -1730,7 +2024,11 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
     g_state=read_state(); show_icon(true); read_profiles();
     SetTimer(g_window,timer_poll,3000,nullptr); // every 3 s (2026-12-23): the icon's colour follows the keeper
     if(!g_pwsh_runs) SetTimer(g_window,timer_selfcheck,500,nullptr); // once the tray is up: the reinstall dialog
-    if(!g_state.consent && !sign_in) { log_line(L"not set up: the window opens on its Set up page"); open_window(); } // D5
+    // One place decides whether the window comes up (2026-12-24; simplify-15): a start you make yourself (double-click,
+    // the Start menu entry, or a second start, which the gate above turns into "open") shows the window at once, and a
+    // start made by startup.ps1 launch carries --sign-in and stays in the tray. Before, only an unset-up panel opened,
+    // so a normal manual start landed in the tray with nothing on screen.
+    if(!sign_in) { log_line(L"manual start: the window opens at once"); open_window(); }
     MSG msg{};
     while(GetMessageW(&msg,nullptr,0,0)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
     close_window();

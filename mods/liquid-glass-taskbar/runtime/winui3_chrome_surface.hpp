@@ -1,4 +1,4 @@
-// M5b S7 (docs/m5b-explorer-todo-plan-2026-11-24.md, S7): glass under File Explorer windows' chrome,
+// M5b S7: glass under File Explorer windows' chrome,
 // the WinUI 3 island at a window's top (the tabs, the navigation bar and the command bar: one Grid of
 // three rows, the XAML root's content; S2 and S7's survey).
 // What shows the window's backdrop (Mica Alt, DWM's) today: the tab row only. The navigation bar's

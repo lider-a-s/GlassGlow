@@ -1,4 +1,4 @@
-// M5 S3 (docs/m5-s3-snap-2026-11-23.md): glass behind Snap layouts (Win+Z, or a maximize button's
+// M5 S3: glass behind Snap layouts (Win+Z, or a maximize button's
 // hover). Snap layouts has a thread of its own in Explorer, made at its first showing and kept;
 // at every opening it makes an island window (the picker) and over it a windowed popup holding a
 // FlyoutPresenter, whose content's Border #SnapPickerBorder draws the acrylic:

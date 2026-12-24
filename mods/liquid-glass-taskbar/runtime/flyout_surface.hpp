@@ -30,8 +30,7 @@ inline constexpr wchar_t overflow_window_class[]=L"TopLevelWindowForOverflowXaml
 inline constexpr wchar_t preview_window_class[]=L"XamlExplorerHostIslandWindow";
 // The newer taskbar (25H2/26H2, lg_layout::newer_taskbar) shows the same preview island (Taskbar.FlyoutFrame >
 // Canvas #HoverFlyoutCanvas > Grid #HoverFlyoutGrid, the screen's size) through a windowed popup of the taskbar's
-// thread: this class, a rectangle of no size at 0,0, a new window at each opening (2026-12-15 survey on 26H2 M,
-// docs/taskbar-26h2-preview-2026-12-15.md). The thread's tooltips use the class too, with their card's size.
+// thread: this class, a rectangle of no size at 0,0, a new window at each opening (2026-12-15 survey on 26H2 M). The thread's tooltips use the class too, with their card's size.
 inline constexpr wchar_t popup_host_class[]=L"Xaml_WindowedPopupClass";
 inline std::atomic<unsigned> clean_logs{}; // "preview backdrop taken" lines written (bounded)
 inline bool is_taskbar_window(HWND w) { wchar_t c[32]{}; return w && GetClassNameW(w,c,32) && std::wstring_view(c)==L"Shell_TrayWnd"; }
@@ -3162,7 +3161,7 @@ public:
 
 #ifdef LG_RUNTIME_INPUT_HOOK
 #include "admission.hpp" // sha256 and lower, for the switcher's pinned modules
-// M4 S6 (docs/m4-s6-switcher-2026-11-22.md): glass behind the keyboard-layout switcher (Win+Space).
+// M4 S6: glass behind the keyboard-layout switcher (Win+Space).
 // Explorer makes the switcher with a new window ("Input Flyout") on a new thread at every opening,
 // and each thread has its own application resources, so neither a locator connection nor a style
 // placed from another thread reaches it. An in-context window-event hook, inside Explorer only, runs

@@ -1,4 +1,4 @@
-# Always-on operation, stage 1 (docs/m2-quality-and-always-on-2026-11-17.md).
+# Always-on operation, stage 1.
 # Keeps one session without a time limit running, in a hidden console. When a session ends
 # without a stop request (a rebind, an Explorer restart, a fault, a refused admission) a new one
 # is started after a delay that grows while sessions keep ending early; when the delays are used

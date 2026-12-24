@@ -1,4 +1,4 @@
-// M5 S5 (docs/m5-s5-rules-rollback-2026-11-24.md): the Explorer surfaces of M5, as families that
+// M5 S5: the Explorer surfaces of M5, as families that
 // are switched, admitted and faulted one by one. Names and bits only, shared by the runtime and the
 // session host (the switches' command and their saved file).
 #pragma once
